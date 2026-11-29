@@ -2176,9 +2176,17 @@ def decode_detects_state(
         elif gr.get("battery_status"):
             battery_status = gr["battery_status"]
 
-        last_seen_utc = live.get("last_notify_utc") or live.get("last_keepalive_utc") or live.get("subscribed_at_utc")
+        seen_candidates = [
+            (ep, ts)
+            for ts in (live.get("last_notify_utc"), live.get("last_keepalive_utc"), live.get("subscribed_at_utc"))
+            for ep in (_parse_utc_epoch(ts),)
+            if ep is not None
+        ]
+        if seen_candidates:
+            last_epoch, last_seen_utc = max(seen_candidates, key=lambda item: item[0])
+        else:
+            last_epoch, last_seen_utc = None, None
         timeout_sec = int(live.get("timeout_sec") or 1200)
-        last_epoch = _parse_utc_epoch(last_seen_utc)
         fresh = last_epoch is not None and (now_epoch - last_epoch) <= max(timeout_sec + 180, 1500)
         counter_confirmed = bool(live.get("counter_sub_confirmed"))
         online = bool((counter_confirmed and fresh and 10 not in facts) or (gr.get("guard_online") and 10 not in facts))

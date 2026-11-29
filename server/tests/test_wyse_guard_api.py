@@ -1,5 +1,5 @@
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import http.client
 from http.server import ThreadingHTTPServer
 import importlib.util
@@ -3068,6 +3068,29 @@ class WyseGuardApiTests(unittest.TestCase):
                 ctx_on.stop()
                 srv_on.shutdown()
                 srv_on.server_close()
+
+    def test_detect_stays_online_on_recent_keepalive_when_quiet(self) -> None:
+        now = datetime.now(timezone.utc)
+        old_notify = (now - timedelta(minutes=45)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        fresh_ka = (now - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        settings = {"version": 1, "detects": [{"node_id": "18b4300000000002", "fixture_label": "Front Door", "placement": "DOOR"}]}
+        detects_state = {
+            "detects": {
+                "18b4300000000002": {
+                    "node_id": "18b4300000000002",
+                    "counter_sub_confirmed": True,
+                    "timeout_sec": 1200,
+                    "last_notify_utc": old_notify,
+                    "last_keepalive_utc": fresh_ka,
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as td:
+            df = Path(td) / "detects.json"
+            df.write_text(json.dumps(detects_state), encoding="utf-8")
+            decoded = api_mod.decode_detects_state(df, settings, None)
+        self.assertTrue(decoded[0]["online"])
+        self.assertEqual(decoded[0]["last_seen_utc"], fresh_ka)
 
 
 if __name__ == "__main__":

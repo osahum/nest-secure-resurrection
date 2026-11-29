@@ -46,5 +46,13 @@ Built with **Kotlin**, **Jetpack Compose (Material 3)**, **OkHttp + OkHttp-SSE**
 - Supports direct NFC reading of physical **Nest Tags** (`ISO-DEP` / `NestAuth` applet) for local enrollment.
 - Foreground background monitor service keeps SSE connected for alarm and pre-alarm notifications.
 
-### 6. Optional Google Home Integration (`server/owner-service/wyse_ghome.py`)
-Includes an optional self-hosted Google Home Smart Home Fulfillment bridge (OAuth2 + `SYNC`/`QUERY`/`EXECUTE` + HomeGraph `reportStateAndNotification`) for users who wish to connect their local server to their own Google Home Developer Console project.
+### 6. Why Onboard Google Assistant Cannot Be Revived Locally (Without Firmware Modification)
+During reverse-engineering and live testing on stock firmware (`1.4-7`), we verified the exact boundary between Nest Guard's security stack and its onboard Google Assistant daemon (`nlassistant` / `libassistant.so`):
+- **Security (OpenWeave):** Provisionable server addresses + provisionable Root CA (`service-config.weave`) + open-source protocol (`openweave-core`). Fully revivable locally on stock firmware.
+- **Onboard Google Assistant (`nlassistant`):**
+  - Exposes **zero local TCP/gRPC ports** on the LAN.
+  - Its Weave trait (`0x235a0802` / `GoogleAssistantSettingsTrait`) only exposes enable/available/setup flags and `ActivateAssistantDiscoverabilityRequest` — there are no Weave fields to inject a custom endpoint URL, OAuth token, or custom CA.
+  - Pairing relies on outbound TLS to `mtalk.google.com:5228` and a cloud-mediated `_gasetup._udp` mDNS handoff that validates the device's `obfuscated_device_id` against Google's retired Nest Secure cloud.
+  - Guard also does not implement Nest's `AudioPlaybackTrait`, so custom audio cannot be streamed to its speaker over Weave.
+- **Local mic & speaker capabilities that DO work:** Built-in voice announcements, door chimes, countdowns, siren, and **on-device Glass Break detection** (running locally on Guard's DSP/microphone).
+- **Optional Cloud-to-Cloud Google Home Bridge (`server/owner-service/wyse_ghome.py`):** Separate from Guard's onboard Assistant, an optional experimental Smart Home Fulfillment bridge (OAuth2 + `SYNC`/`QUERY`/`EXECUTE` + HomeGraph `reportStateAndNotification`) is included for users who want to experiment with connecting their home server to their own Google Home Developer Console project.

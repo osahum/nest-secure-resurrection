@@ -40,16 +40,46 @@ Here is why that is possible:
 
 ---
 
+## Screenshots
+
+| Home & Guarding (Light) | Away & Guarding (Dark) | Nest Guard Device |
+| :---: | :---: | :---: |
+| ![Home Light](docs/screenshots/home-light.png) | ![Home Dark](docs/screenshots/home-dark.png) | ![Guard Device](docs/screenshots/guard-device-dark.png) |
+
+| Nest Detect Sensor | Disarm Passcode Sheet | Settings & Device Management |
+| :---: | :---: | :---: |
+| ![Detect Sensor](docs/screenshots/detect-device-light.png) | ![Disarm Keypad](docs/screenshots/pinpad-dark.png) | ![Settings](docs/screenshots/settings-light.png) |
+
+---
+
 ## Features
 
 - **100% Stock Firmware** — works with unmodified Nest Guard, Nest Detect, and Nest Tag hardware.
-- **Full Alarm Control** — Off / Home & Guarding / Away & Guarding, entry/exit countdowns, silent/siren alerts, tamper alerts, AC power loss & backup battery status.
+- **Full Alarm Control** — Off / Home & Guarding / Away & Guarding, entry/exit countdowns, silent/siren alerts, tamper alerts, AC power loss & backup battery status, and **on-device Glass Break detection** (runs locally on Nest Guard's microphone).
 - **Nest Detect Support** — Door, Window, and Wall placement, live open/close & motion status, Pathlight brightness, Open Chime, Quiet Open, sensor test mode, and per-mode arming rules.
 - **CR123A Battery Degradation Detection** — decodes Nest Detect's internal `BatteryAlgoLogTrait` (`0x235a0240`) voltage and internal resistance (ESR) telemetry to catch aging high-resistance cells (which can cause phantom motion triggers) *before* Nest's own low-battery threshold fires, and clears stale readings automatically upon battery swap.
 - **Multi-User Passcodes & Schedules** — create/edit keypad PINs and active time schedules synced directly to Nest Guard.
 - **Nest Tag (NFC) Enrollment** — tap physical Nest Tags directly to your Android phone's NFC reader to enroll and assign them to users.
 - **Live Activity Timeline** — SQLite-backed event history with category & device filters.
-- **Optional Google Home Bridge** — built-in Smart Home Fulfillment adapter (`server/owner-service/wyse_ghome.py`).
+
+---
+
+## Known Limitation: Built-In Google Assistant Did NOT Work
+
+Many people remember that Nest Guard also had a built-in **Google Assistant** speaker/microphone. **That feature does NOT work in this project and cannot be redirected locally without modifying Guard's firmware.**
+
+Here is why we could revive the security system cleanly, but hit a hard wall on Guard's onboard Google Assistant (`nlassistant` / `libassistant.so`):
+
+1. **Why Weave (Security) worked:** During standard setup, Nest Guard's OpenWeave stack intentionally accepts a custom `service-config.weave` specifying your own Directory/Gateway IPs and your own local CA certificate.
+2. **Why onboard Google Assistant failed:**
+   - Guard's `nlassistant` daemon opens **no local listening ports** and exposes **no Weave settings** for custom server URLs, OAuth tokens, or custom CA certificates (its entire `voiceassistant` Weave trait only has enable/available/setup booleans).
+   - Both pairing and voice traffic go outbound over **TLS directly to hardcoded Google servers** (`mtalk.google.com:5228`).
+   - Even when we enabled `GoogleAssistantSettingsTrait` (`0x235a0802`) and got `nlassistant` to wake up, register with Google's HDS backend, and broadcast `GADevice._gasetup._udp.local.` on LAN mDNS, pairing fails at Google's cloud handshake: Google's setup flow queries the shut-down Nest Secure cloud to match the device's `obfuscated_device_id`, and current Google Home / Assistant apps no longer pair legacy `_gasetup._udp` Libassistant devices.
+   - Because this project intentionally does **not** root or flash custom firmware onto Nest Guard, the onboard mic/speaker cannot be repurposed into a custom local voice assistant either.
+3. **What DOES still work with Guard's mic & speaker:**
+   - All built-in spoken voice prompts, door open chimes, entry/exit countdown beeps, and the full alarm siren work 100% locally.
+   - **On-device Glass Break detection** uses Nest Guard's microphone locally and feeds directly into Guard's `IntrusionDetector` with zero cloud required.
+   - *(Note: An experimental, optional Google Home Cloud-to-Cloud bridge `server/owner-service/wyse_ghome.py` is included in the repo for enthusiasts who want to link their local server to their own Google Home Developer Console project, though Google Home's app itself imposes strict UI/voice guardrails on `SECURITYSYSTEM` devices.)*
 
 ---
 

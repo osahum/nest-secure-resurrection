@@ -26,7 +26,10 @@ If your Nest Guard is **factory-reset** (pulsing blue/waiting for setup, not on 
 *(Skip to Step 1 if your Nest Guard is already on your home Wi-Fi and already has a Weave Fabric ID.)*
 
 ### Optional: How to Factory-Reset an Old Nest Guard
-If your Guard was previously tied to a retired Google/Nest cloud account and will not enroll cleanly, press and hold the **number `5` button** on Nest Guard's keypad until the light ring spins blue and announces factory reset (keep holding through the countdown until it resets).
+If your Guard was previously tied to a retired Google/Nest cloud account and will not enroll cleanly:
+1. Make sure Nest Guard is set to **Off** (disarmed).
+2. Press and hold the **`2`** button on Nest Guard's keypad (keep holding while it runs a brief check until Guard announces *"Release to erase all settings"*).
+3. Release the button and wait for it to finish resetting (light ring pulses blue). *(Holding `5` only restarts Guard without resetting it.)*
 
 ### Provision Wi-Fi & Create a Local Weave Fabric over BLE
 ```bash

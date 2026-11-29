@@ -35,8 +35,9 @@ If your Guard was previously tied to a retired Google/Nest cloud account and wil
 ```bash
 git clone https://github.com/osahum/nest-secure-resurrection.git
 cd nest-secure-resurrection
-pip install bleak
-python3 server/enrollment/guard_ble_provision.py
+python3 -m venv .venv
+.venv/bin/pip install bleak
+.venv/bin/python server/enrollment/guard_ble_provision.py
 ```
 
 What `guard_ble_provision.py` does automatically:
@@ -186,13 +187,15 @@ curl -s -H "Authorization: Bearer ${TOKEN}" http://127.0.0.1:8420/api/v1/status 
 
 ## Step 5 — Pair Nest Detect Sensors (Optional)
 
-You can pair Nest Detects either **directly from the Android app** (*Devices → Add a Nest Detect*) or from the command line on your home server:
+**Easiest:** Pair Nest Detects directly from the **Android app** (*Devices → Add a Nest Detect*) once Nest Guard is online.
+
+Or from the command line on your server (runs inside the gateway container's tunnel namespace):
 
 1. Insert a fresh **CR123A 3V lithium battery** (e.g., Duracell / Panasonic / Energizer) into the Nest Detect and wake it (press the front button or pull the battery tab so it pulses blue).
 2. Run:
    ```bash
-   sudo bash -c 'set -a; source /etc/nest-secure-resurrection.env; set +a; \
-     python3 /opt/nest-guard-enrollment/detect_enroll.py'
+   GW_PID="$(sudo docker inspect -f '{{.State.Pid}}' wyse-owner-gateway)"
+   sudo nsenter -t "${GW_PID}" -n python3 /opt/nest-guard-enrollment/detect_enroll.py --mode pair
    ```
 3. Enter the Nest Detect's 6-character Entry Key when prompted. Nest Guard assists Thread discovery and joins the Detect to your local Weave fabric and WDM gateway.
 

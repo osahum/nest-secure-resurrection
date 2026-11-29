@@ -18,6 +18,26 @@ import sys
 import time
 from typing import Any
 
+
+def _load_default_env(env_path: Path = Path("/etc/nest-secure-resurrection.env")) -> None:
+    if not env_path.exists():
+        return
+    try:
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except OSError:
+        pass
+
+
+_load_default_env()
+
 OPENWEAVE_PARENT = os.environ.get("NSR_INSTALL_DIR", "/opt/nest-guard-enrollment")
 WEAVE_TOOL = os.environ.get("WEAVE_TOOL", "/usr/local/bin/weave")
 SERVICE_CONFIG_PATH = Path("/var/lib/nest-guard-controller/service-identity-v2/service-config.weave")

@@ -1,21 +1,29 @@
 # Multi-stage reproducible build for Nest Secure Resurrection (OpenWeave v2 owner service)
-# Builds directly from upstream openweave/openweave-core + local enrollment & tunnel patches.
+# Built on Ubuntu 22.04 (glibc 2.35) so extracted host binaries (`weave`, `_WeaveDeviceMgr.so`)
+# stay forward-compatible across Ubuntu 22.04/24.04, Debian 12, Raspberry Pi OS, and Fedora.
 # Does NOT modify Nest Guard or Nest Detect firmware.
 
-FROM fedora:41 AS builder
+FROM ubuntu:22.04 AS builder
 
-RUN dnf -y install \
-    git gcc gcc-c++ make autoconf automake libtool pkgconfig \
-    openssl-devel sqlite-devel python3 python3-devel which findutils patch \
-    && dnf clean all
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git build-essential autoconf automake libtool pkg-config \
+    libsqlite3-dev libssl-dev python3 python3-dev \
+    perl curl wget ca-certificates patch \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 
-# 1. Clone pinned upstream OpenWeave core + submodules
+# 1. Clone pinned upstream OpenWeave core + submodules + repos.conf dependencies
 RUN git clone --recursive https://github.com/openweave/openweave-core.git openweave-src \
     && cd openweave-src \
     && git checkout e3c8ca3d416a2e1687d6f5b7cec0b7d0bf1e590e \
-    && git submodule update --init --recursive
+    && git submodule update --init --recursive \
+    && for dep in nlassert nlfaultinjection nlio nlunit-test; do \
+         mkdir -p "third_party/${dep}"; \
+         git clone --depth 1 "https://github.com/nestlabs/${dep}.git" "third_party/${dep}/repo"; \
+       done
 
 # 2. Apply OpenWeave patches & owner-service sources
 COPY patches/openweave-core.patch /build/
@@ -26,7 +34,7 @@ RUN cd /build/openweave-src \
     && git apply /build/openweave-core.patch \
     && ./bootstrap
 
-# 3. Configure and build OpenWeave libraries, weave CLI tool, Python WeaveDeviceMgr, and owner-service-v2
+# 3. Configure and build third-party libs (vendored OpenSSL), OpenWeave, weave CLI, Python WeaveDeviceMgr, and owner-service-v2
 RUN mkdir -p /build/openweave-build \
     && cd /build/openweave-build \
     && /build/openweave-src/configure \
@@ -39,6 +47,7 @@ RUN mkdir -p /build/openweave-build \
         'CFLAGS=-g -O2 -Wno-error' \
         'CXXFLAGS=-g -O2 -Wno-error' \
         LIBS=-lsqlite3 \
+    && make -j"$(nproc)" -C third_party \
     && make -j"$(nproc)" -C src/lib \
     && make -j"$(nproc)" -C src/tools/weave \
     && make -j"$(nproc)" -C src/device-manager \
@@ -46,9 +55,13 @@ RUN mkdir -p /build/openweave-build \
     && make -C src/test-apps -f Makefile -f /build/owner-service/wyse_owner_service_v2.mk CHECK_DIR=/build/owner-service owner-service-v2
 
 # 4. Lean runtime image
-FROM fedora:41
+FROM ubuntu:22.04
 
-RUN dnf -y install libstdc++ openssl-libs sqlite-libs iproute python3 && dnf clean all
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libstdc++6 libsqlite3-0 iproute2 python3 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /build/owner-service/owner-service-v2 /usr/local/bin/owner-service-v2
 COPY --from=builder /build/openweave-build/src/tools/weave/weave /usr/local/bin/weave

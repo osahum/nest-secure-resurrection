@@ -11,6 +11,26 @@ import sys
 import time
 from pathlib import Path
 
+
+def _load_default_env(env_path: Path = Path("/etc/nest-secure-resurrection.env")) -> None:
+    if not env_path.exists():
+        return
+    try:
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except OSError:
+        pass
+
+
+_load_default_env()
+
 IDENTITY_DIR = Path(os.environ.get("NSR_IDENTITY_DIR", "/var/lib/nest-guard-controller/service-identity-v2"))
 OWNER_ROOT = Path(os.environ.get("NSR_OWNER_ROOT", "/var/lib/nest-guard-controller/owner-service-v2"))
 BINARY_PATH = Path(os.environ.get("NSR_OWNER_BINARY", "/opt/nest-guard-enrollment/owner-service-v2/owner-service-v2"))

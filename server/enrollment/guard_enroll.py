@@ -7,6 +7,7 @@ import argparse
 import getpass
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -14,6 +15,26 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+
+def _load_default_env(env_path: Path = Path("/etc/nest-secure-resurrection.env")) -> None:
+    if not env_path.exists():
+        return
+    try:
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except OSError:
+        pass
+
+
+_load_default_env()
 
 OPENWEAVE_PARENT = os.environ.get("NSR_INSTALL_DIR", "/opt/nest-guard-enrollment")
 WEAVE_TOOL = os.environ.get("WEAVE_TOOL", "/usr/local/bin/weave")
@@ -176,7 +197,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--service-config", type=Path, default=SERVICE_CONFIG_PATH)
     parser.add_argument("--access-token", type=Path, default=ACCESS_TOKEN_PATH)
     parser.add_argument("--database", type=Path, default=ACCOUNTS_DB)
+    parser.add_argument("--capture-pcap", action="store_true", help="Optionally capture LAN/tunnel pcaps if tcpdump is installed")
     args = parser.parse_args(argv)
+
+    missing = [n for n, v in (("NSR_GUARD_NODE_ID", GUARD_NODE_ID), ("NSR_FABRIC_ID", FABRIC_ID), ("NSR_GUARD_IP", args.device_addr)) if not v]
+    if missing:
+        raise SystemExit("Missing required configuration: " + ", ".join(missing) + " (check /etc/nest-secure-resurrection.env)")
 
     service_config_bytes = validate_service_config(args.service_config)
     gw_pid = check_containers()
@@ -191,23 +217,28 @@ def main(argv: list[str] | None = None) -> int:
 
     lan_pcap = OWNER_V2_DIR / "last-enroll-lan.pcap"
     tun_pcap = OWNER_V2_DIR / "last-enroll-tun.pcap"
-    for p in (lan_pcap, tun_pcap):
-        p.unlink(missing_ok=True)
-
-    lan_cap = subprocess.Popen(
-        [
-            "tcpdump", "-n", "--immediate-mode", "-U", "-i", "enp1s0", "-w", str(lan_pcap),
-            f"host {args.device_addr} or port 11095",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    tun_cap = subprocess.Popen(
-        ["nsenter", "-t", gw_pid, "-n", "tcpdump", "-n", "--immediate-mode", "-U", "-i", "service-tun0", "-w", str(tun_pcap)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    time.sleep(0.6)
+    cap_procs: list[subprocess.Popen] = []
+    if args.capture_pcap and shutil.which("tcpdump"):
+        for p in (lan_pcap, tun_pcap):
+            p.unlink(missing_ok=True)
+        cap_procs.append(
+            subprocess.Popen(
+                [
+                    "tcpdump", "-n", "--immediate-mode", "-U", "-i", "any", "-w", str(lan_pcap),
+                    f"host {args.device_addr} or port 11095",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        )
+        cap_procs.append(
+            subprocess.Popen(
+                ["nsenter", "-t", gw_pid, "-n", "tcpdump", "-n", "--immediate-mode", "-U", "-i", "service-tun0", "-w", str(tun_pcap)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        )
+        time.sleep(0.6)
 
     enroll_error: str | None = None
     elapsed_s: float | None = None
@@ -240,16 +271,17 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         enroll_error = str(exc)
     finally:
-        time.sleep(1.2)
-        for proc in (lan_cap, tun_cap):
-            proc.terminate()
-            try:
-                proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-        for p in (lan_pcap, tun_pcap):
-            if p.exists():
-                os.chmod(p, 0o600)
+        if cap_procs:
+            time.sleep(1.2)
+            for proc in cap_procs:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            for p in (lan_pcap, tun_pcap):
+                if p.exists():
+                    os.chmod(p, 0o600)
 
     db_row = query_db_binding(args.database)
     logs: dict[str, str] = {}

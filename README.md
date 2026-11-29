@@ -130,8 +130,9 @@ If your Nest Guard is freshly factory-reset (not on your Wi-Fi yet), run the cro
 ```bash
 git clone https://github.com/osahum/nest-secure-resurrection.git
 cd nest-secure-resurrection
-pip install bleak
-python3 server/enrollment/guard_ble_provision.py
+python3 -m venv .venv
+.venv/bin/pip install bleak
+.venv/bin/python server/enrollment/guard_ble_provision.py
 ```
 It discovers Nest Guard over BLE (`0xFEAF`), authenticates via PASE with your 6-character Entry Key, creates a local Weave Fabric if needed, joins your home Wi-Fi, and prints your exact `NSR_GUARD_NODE_ID` and `NSR_FABRIC_ID`. *(Full details in **[docs/SETUP.md](docs/SETUP.md#step-0--first-time-setup-for-a-factory-reset-nest-guard-ble-wi-fi--fabric)**.)*
 

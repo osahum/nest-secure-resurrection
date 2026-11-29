@@ -57,7 +57,11 @@ class GuardApiClient {
         .build()
 
     suspend fun fetchHealth(baseUrl: String): HealthResponse = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url("${SettingsPrefs.normalizeUrl(baseUrl)}/api/v1/health").get().build()
+        val normalized = SettingsPrefs.normalizeUrl(baseUrl)
+        if (!SettingsPrefs.isCleartextAllowed(normalized)) {
+            throw IOException("HTTPS is required for non-local server addresses")
+        }
+        val req = Request.Builder().url("$normalized/api/v1/health").get().build()
         executeJson(req)
     }
 
@@ -367,8 +371,12 @@ class GuardApiClient {
     }
 
     private fun authedBuilder(cfg: ServerConfig, path: String): Request.Builder {
+        val normalized = SettingsPrefs.normalizeUrl(cfg.baseUrl)
+        if (!SettingsPrefs.isCleartextAllowed(normalized)) {
+            throw IOException("HTTPS is required for non-local server addresses")
+        }
         return Request.Builder()
-            .url("${SettingsPrefs.normalizeUrl(cfg.baseUrl)}$path")
+            .url("$normalized$path")
             .header("Authorization", "Bearer ${cfg.apiToken.trim()}")
     }
 

@@ -79,7 +79,7 @@ Here is why we could revive the security system cleanly, but hit a hard wall on 
 3. **What DOES still work with Guard's mic & speaker:**
    - All built-in spoken voice prompts, door open chimes, entry/exit countdown beeps, and the full alarm siren work 100% locally.
    - **On-device Glass Break detection** uses Nest Guard's microphone locally and feeds directly into Guard's `IntrusionDetector` with zero cloud required.
-   - *(Note: An experimental, optional Google Home Cloud-to-Cloud bridge `server/owner-service/wyse_ghome.py` is included in the repo for enthusiasts who want to link their local server to their own Google Home Developer Console project, though Google Home's app itself imposes strict UI/voice guardrails on `SECURITYSYSTEM` devices.)*
+   - *(Note: An experimental, optional Google Home Cloud-to-Cloud bridge `server/owner-service/wyse_ghome.py` is included in the repo and **disabled by default** — set `NSR_GHOME_ENABLED=1` in `/etc/nest-secure-resurrection.env` only if you want to link your server to your own Google Home Developer Console project, though Google Home's app itself imposes strict UI/voice guardrails on `SECURITYSYSTEM` devices.)*
 
 ---
 
@@ -137,7 +137,7 @@ python3 -m venv .venv
 It discovers Nest Guard over BLE (`0xFEAF`), authenticates via PASE with your 6-character Entry Key, creates a local Weave Fabric if needed, joins your home Wi-Fi, and prints your exact `NSR_GUARD_NODE_ID` and `NSR_FABRIC_ID`. *(Full details in **[docs/SETUP.md](docs/SETUP.md#step-0--first-time-setup-for-a-factory-reset-nest-guard-ble-wi-fi--fabric)**.)*
 
 ### Step 1 — Download the Server & Android App
-- **Easiest:** Grab the pre-built Android APK (`NestSecureResurrection-v1.0.0.apk`) from the **[Releases](../../releases)** page, and clone this repo on your Linux home server:
+- **Easiest:** Grab the pre-built Android APK (`NestSecureResurrection-v1.0.1.apk`) from the **[Releases](../../releases)** page, and clone this repo on your Linux home server:
   ```bash
   git clone https://github.com/osahum/nest-secure-resurrection.git
   cd nest-secure-resurrection
@@ -160,7 +160,7 @@ The interactive script lets you choose **Mode 1 (Home LAN Server)** or **Mode 2 
 - **Nest Detects & Nest Tags:** Pair directly inside the Android app once Nest Guard is online (or via `detect_enroll.py`).
 
 ### Step 5 — Connect the Android App
-1. Install `NestSecureResurrection-v1.0.0.apk` on your Android phone.
+1. Install `NestSecureResurrection-v1.0.1.apk` on your Android phone.
 2. Print your API Bearer Token on your home server:
    ```bash
    sudo cat /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token

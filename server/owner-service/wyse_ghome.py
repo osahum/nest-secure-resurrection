@@ -28,7 +28,7 @@ DEFAULT_GHOME_CONFIG_FILE = Path(
 DEFAULT_SERVICE_ACCOUNT_FILE = Path(
     "/var/lib/nest-guard-controller/owner-service-v2/accounts/ghome-service-account.json"
 )
-DEFAULT_CLIENT_ID = "nest-guard-wyse"
+DEFAULT_CLIENT_ID_PREFIX = "nsr-"
 DEFAULT_AGENT_USER_ID = "nest-guard-home-owner"
 
 HOMEGRAPH_SCOPE = "https://www.googleapis.com/auth/homegraph"
@@ -38,6 +38,11 @@ HOMEGRAPH_REQUEST_SYNC_URL = "https://homegraph.googleapis.com/v1/devices:reques
 AUTH_CODE_TTL_SEC = 300
 ACCESS_TOKEN_TTL_SEC = 3600
 MAX_BODY_BYTES = 65536
+OAUTH_PIN_MAX_FAILS_IP = 5
+OAUTH_PIN_MAX_FAILS_GLOBAL = 15
+OAUTH_PIN_WINDOW_SEC = 900
+OAUTH_PIN_LOCKOUT_SEC = 900
+OAUTH_PIN_FAIL_DELAY_SEC = 0.25
 
 _OCCUPANCY_SENSOR_CONFIG = [
     {
@@ -650,6 +655,7 @@ class GoogleHomeBridge:
         api_module: Any,
         config_file: Path = DEFAULT_GHOME_CONFIG_FILE,
         service_account_file: Path = DEFAULT_SERVICE_ACCOUNT_FILE,
+        enabled: bool | None = None,
     ):
         self._ctx = ctx
         self._api = api_module
@@ -657,15 +663,44 @@ class GoogleHomeBridge:
         self.homegraph = HomeGraphClient(service_account_file)
         self._lock = threading.Lock()
         self._hg_lock = threading.Lock()
+        self._auth_rate_lock = threading.Lock()
+        self._oauth_ip_fails: dict[str, list[float]] = {}
+        self._oauth_ip_lockout_until: dict[str, float] = {}
+        self._oauth_global_fails: list[float] = []
+        self._oauth_global_lockout_until: float = 0.0
+        self._pin_fail_delay_sec: float = OAUTH_PIN_FAIL_DELAY_SEC
         self._last_reported_sig: str | None = None
         self._last_topology_sig: str | None = None
         # In-memory short-lived single-use authorization codes
         self._auth_codes: dict[str, dict[str, Any]] = {}
-        self.ensure_config()
+        self.enabled = self._resolve_enabled(enabled)
+        if self.enabled:
+            self.ensure_config()
+
+    def _resolve_enabled(self, explicit: bool | None) -> bool:
+        if explicit is not None:
+            return bool(explicit)
+        env_val = os.environ.get("NSR_GHOME_ENABLED", "").strip().lower()
+        if env_val in ("1", "true", "yes", "on"):
+            return True
+        if env_val in ("0", "false", "no", "off"):
+            return False
+        # Disabled by default on fresh installs to avoid exposing an unauthenticated OAuth PIN form.
+        # Auto-enable only if an existing installation already configured/linked Google Home.
+        if self.homegraph.is_configured():
+            return True
+        if self.config_file.exists():
+            try:
+                raw = json.loads(self.config_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and (raw.get("enabled") is True or bool(raw.get("refresh_tokens"))):
+                    return True
+            except Exception:
+                pass
+        return False
 
     @property
     def homegraph_enabled(self) -> bool:
-        return self.homegraph.is_configured()
+        return self.enabled and self.homegraph.is_configured()
 
     # ───────────────────── Persistent Config & Tokens ─────────────────────
 
@@ -690,7 +725,7 @@ class GoogleHomeBridge:
 
         client_id = str(loaded.get("client_id") or "").strip()
         if not client_id:
-            client_id = DEFAULT_CLIENT_ID
+            client_id = f"{DEFAULT_CLIENT_ID_PREFIX}{secrets.token_hex(12)}"
             needs_save = True
 
         client_secret = str(loaded.get("client_secret") or "").strip()
@@ -846,6 +881,8 @@ class GoogleHomeBridge:
             self._last_reported_sig = None
 
     def has_linked_account(self) -> tuple[bool, str]:
+        if not self.enabled:
+            return False, DEFAULT_AGENT_USER_ID
         now = time.time()
         with self._lock:
             cfg = self._load_or_init_locked()
@@ -916,7 +953,7 @@ class GoogleHomeBridge:
         if not cleaned:
             return None, "Please enter your Nest Guard passcode."
         raw = self._api.load_settings_raw(self._ctx.settings_file)
-        tz_off = int(raw.get("utc_offset_minutes", 180))
+        tz_off = self._api.resolve_utc_offset_minutes(raw)
         users = self._api._normalize_users_from_settings(raw)
         matched: dict[str, Any] | None = None
         for user in users:
@@ -930,10 +967,64 @@ class GoogleHomeBridge:
             return None, "That passcode is outside its scheduled hours."
         return matched, None
 
+    def _client_ip_key(self, handler: Any) -> str:
+        addr = getattr(handler, "client_address", None)
+        if isinstance(addr, (tuple, list)) and addr:
+            return str(addr[0])
+        return "unknown"
+
+    def _check_oauth_pin_lockout(self, ip_key: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        with self._auth_rate_lock:
+            until = max(
+                self._oauth_global_lockout_until,
+                self._oauth_ip_lockout_until.get(ip_key, 0.0),
+            )
+            if until > now:
+                return True, max(1, int(until - now))
+            return False, 0
+
+    def _record_oauth_pin_failure(self, ip_key: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - OAUTH_PIN_WINDOW_SEC
+        with self._auth_rate_lock:
+            self._oauth_global_fails = [t for t in self._oauth_global_fails if t >= cutoff]
+            self._oauth_global_fails.append(now)
+            ip_list = [t for t in self._oauth_ip_fails.get(ip_key, []) if t >= cutoff]
+            ip_list.append(now)
+            self._oauth_ip_fails[ip_key] = ip_list
+            locked = False
+            if len(ip_list) >= OAUTH_PIN_MAX_FAILS_IP:
+                self._oauth_ip_lockout_until[ip_key] = now + OAUTH_PIN_LOCKOUT_SEC
+                locked = True
+            if len(self._oauth_global_fails) >= OAUTH_PIN_MAX_FAILS_GLOBAL:
+                self._oauth_global_lockout_until = now + OAUTH_PIN_LOCKOUT_SEC
+                locked = True
+            if locked:
+                until = max(
+                    self._oauth_global_lockout_until,
+                    self._oauth_ip_lockout_until.get(ip_key, 0.0),
+                )
+                return True, max(1, int(until - now))
+            return False, 0
+
+    def _clear_oauth_pin_failures(self, ip_key: str) -> None:
+        with self._auth_rate_lock:
+            self._oauth_ip_fails.pop(ip_key, None)
+            self._oauth_ip_lockout_until.pop(ip_key, None)
+
     # ───────────────────── HTTP Route Dispatch ─────────────────────
 
     def handle_get(self, handler: Any, parsed: Any) -> bool:
         path = parsed.path
+        if not self.enabled:
+            if path.startswith("/ghome/"):
+                handler._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "Google Home bridge is disabled. Set NSR_GHOME_ENABLED=1 to enable."},
+                )
+                return True
+            return False
         if path == "/ghome/oauth/authorize":
             self._handle_oauth_authorize_get(handler, parsed)
             return True
@@ -944,6 +1035,15 @@ class GoogleHomeBridge:
 
     def handle_post(self, handler: Any, parsed: Any) -> bool:
         path = parsed.path
+        if not self.enabled:
+            if path.startswith("/ghome/"):
+                self._drain_or_close(handler)
+                handler._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"error": "Google Home bridge is disabled. Set NSR_GHOME_ENABLED=1 to enable."},
+                )
+                return True
+            return False
         if path == "/ghome/oauth/authorize":
             self._handle_oauth_authorize_post(handler)
             return True
@@ -1037,8 +1137,42 @@ class GoogleHomeBridge:
             )
             return
 
+        ip_key = self._client_ip_key(handler)
+        locked, retry_after = self._check_oauth_pin_lockout(ip_key)
+        if locked:
+            body_html = _render_error_html(
+                "Too Many Attempts",
+                f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+            )
+            raw_html = body_html.encode("utf-8")
+            handler.send_response(HTTPStatus.TOO_MANY_REQUESTS)
+            handler.send_header("Content-Type", "text/html; charset=utf-8")
+            handler.send_header("Content-Length", str(len(raw_html)))
+            handler.send_header("Retry-After", str(retry_after))
+            handler.send_header("Cache-Control", "no-store")
+            handler.end_headers()
+            handler.wfile.write(raw_html)
+            return
+
         matched_user, err_msg = self._verify_user_pin(pin)
         if matched_user is None:
+            now_locked, retry_after = self._record_oauth_pin_failure(ip_key)
+            if self._pin_fail_delay_sec > 0:
+                time.sleep(self._pin_fail_delay_sec)
+            if now_locked:
+                body_html = _render_error_html(
+                    "Too Many Attempts",
+                    f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                )
+                raw_html = body_html.encode("utf-8")
+                handler.send_response(HTTPStatus.TOO_MANY_REQUESTS)
+                handler.send_header("Content-Type", "text/html; charset=utf-8")
+                handler.send_header("Content-Length", str(len(raw_html)))
+                handler.send_header("Retry-After", str(retry_after))
+                handler.send_header("Cache-Control", "no-store")
+                handler.end_headers()
+                handler.wfile.write(raw_html)
+                return
             page = render_authorize_html(
                 client_id=client_id,
                 redirect_uri=redirect_uri,
@@ -1049,6 +1183,7 @@ class GoogleHomeBridge:
             self._send_html(handler, HTTPStatus.OK, page)
             return
 
+        self._clear_oauth_pin_failures(ip_key)
         code = self._create_auth_code(client_id, redirect_uri, cfg["agent_user_id"])
         location = _build_redirect_location(redirect_uri, code, state)
         self._send_redirect(handler, location)
@@ -2172,19 +2307,20 @@ class GoogleHomeBridge:
                     "errorCode": "notSupported",
                 }
 
-        raw = self._api.load_settings_raw(self._ctx.settings_file)
-        users = self._api._normalize_users_from_settings(raw)
-        owner_uid = self._owner_user_id(users)
+        with self._ctx._settings_lock:
+            raw = self._api.load_settings_raw(self._ctx.settings_file)
+            users = self._api._normalize_users_from_settings(raw)
+            owner_uid = self._owner_user_id(users)
 
-        if target_exit_delay is not None:
-            saved = self._api.save_settings_with_users(
-                self._ctx.settings_file,
-                users,
-                guard_options={"exit_allowance_sec": target_exit_delay},
-            )
-            guard_options = self._api.normalize_guard_options(saved)
-        else:
-            guard_options = self._api.normalize_guard_options(raw)
+            if target_exit_delay is not None:
+                saved = self._api.save_settings_with_users(
+                    self._ctx.settings_file,
+                    users,
+                    guard_options={"exit_allowance_sec": target_exit_delay},
+                )
+                guard_options = self._api.normalize_guard_options(saved)
+            else:
+                guard_options = self._api.normalize_guard_options(raw)
 
         if target_guard_mode is not None:
             res = self._dispatch_arm_mode(_GUARD_MODE_TO_WIRE[target_guard_mode], owner_uid)
@@ -2242,14 +2378,15 @@ class GoogleHomeBridge:
                 }
             opt_patch[_GUARD_TOGGLE_TO_OPTION[skey]] = val
 
-        raw = self._api.load_settings_raw(self._ctx.settings_file)
-        users = self._api._normalize_users_from_settings(raw)
-        saved = self._api.save_settings_with_users(
-            self._ctx.settings_file,
-            users,
-            guard_options=opt_patch,
-        )
-        guard_options = self._api.normalize_guard_options(saved)
+        with self._ctx._settings_lock:
+            raw = self._api.load_settings_raw(self._ctx.settings_file)
+            users = self._api._normalize_users_from_settings(raw)
+            saved = self._api.save_settings_with_users(
+                self._ctx.settings_file,
+                users,
+                guard_options=opt_patch,
+            )
+            guard_options = self._api.normalize_guard_options(saved)
 
         return {
             "ids": ["nest-guard"],
@@ -2305,32 +2442,33 @@ class GoogleHomeBridge:
                 }
 
         nid = dev_id[len("nest-detect-"):].lower()
-        raw = self._api.load_settings_raw(self._ctx.settings_file)
-        users = self._api._normalize_users_from_settings(raw)
-        detects, cur_entry = self._load_or_find_detect_entry(nid, raw)
-        if cur_entry is None:
-            return {
-                "ids": [dev_id],
-                "status": "ERROR",
-                "errorCode": "deviceNotFound",
-            }
+        with self._ctx._settings_lock:
+            raw = self._api.load_settings_raw(self._ctx.settings_file)
+            users = self._api._normalize_users_from_settings(raw)
+            detects, cur_entry = self._load_or_find_detect_entry(nid, raw)
+            if cur_entry is None:
+                return {
+                    "ids": [dev_id],
+                    "status": "ERROR",
+                    "errorCode": "deviceNotFound",
+                }
 
-        patch = dict(cur_entry)
-        if target_chime is not None:
-            chime_mode, chime_sound = _DETECT_CHIME_SETTING_TO_WIRE[target_chime]
-            patch["chime_mode"] = chime_mode
-            patch["chime_sound"] = chime_sound
-        if target_pathlight is not None:
-            pathlight_mode, pathlight_brightness = _DETECT_PATHLIGHT_SETTING_TO_WIRE[target_pathlight]
-            patch["pathlight_mode"] = pathlight_mode
-            patch["pathlight_brightness"] = pathlight_brightness
+            patch = dict(cur_entry)
+            if target_chime is not None:
+                chime_mode, chime_sound = _DETECT_CHIME_SETTING_TO_WIRE[target_chime]
+                patch["chime_mode"] = chime_mode
+                patch["chime_sound"] = chime_sound
+            if target_pathlight is not None:
+                pathlight_mode, pathlight_brightness = _DETECT_PATHLIGHT_SETTING_TO_WIRE[target_pathlight]
+                patch["pathlight_mode"] = pathlight_mode
+                patch["pathlight_brightness"] = pathlight_brightness
 
-        updated_entry = self._api.normalize_detect_entry({**patch, "node_id": nid})
-        if any(d["node_id"] == nid for d in detects):
-            updated_list = [updated_entry if d["node_id"] == nid else d for d in detects]
-        else:
-            updated_list = detects + [updated_entry]
-        self._api.save_settings_with_users(self._ctx.settings_file, users, detects=updated_list)
+            updated_entry = self._api.normalize_detect_entry({**patch, "node_id": nid})
+            if any(d["node_id"] == nid for d in detects):
+                updated_list = [updated_entry if d["node_id"] == nid else d for d in detects]
+            else:
+                updated_list = detects + [updated_entry]
+            self._api.save_settings_with_users(self._ctx.settings_file, users, detects=updated_list)
 
         return {
             "ids": [dev_id],
@@ -2360,26 +2498,27 @@ class GoogleHomeBridge:
                 }
 
         nid = dev_id[len("nest-detect-"):].lower()
-        raw = self._api.load_settings_raw(self._ctx.settings_file)
-        users = self._api._normalize_users_from_settings(raw)
-        detects, cur_entry = self._load_or_find_detect_entry(nid, raw)
-        if cur_entry is None:
-            return {
-                "ids": [dev_id],
-                "status": "ERROR",
-                "errorCode": "deviceNotFound",
-            }
+        with self._ctx._settings_lock:
+            raw = self._api.load_settings_raw(self._ctx.settings_file)
+            users = self._api._normalize_users_from_settings(raw)
+            detects, cur_entry = self._load_or_find_detect_entry(nid, raw)
+            if cur_entry is None:
+                return {
+                    "ids": [dev_id],
+                    "status": "ERROR",
+                    "errorCode": "deviceNotFound",
+                }
 
-        patch = dict(cur_entry)
-        for key, val in updates.items():
-            patch[_DETECT_TOGGLE_TO_FIELD[str(key)]] = bool(val)
+            patch = dict(cur_entry)
+            for key, val in updates.items():
+                patch[_DETECT_TOGGLE_TO_FIELD[str(key)]] = bool(val)
 
-        updated_entry = self._api.normalize_detect_entry({**patch, "node_id": nid})
-        if any(d["node_id"] == nid for d in detects):
-            updated_list = [updated_entry if d["node_id"] == nid else d for d in detects]
-        else:
-            updated_list = detects + [updated_entry]
-        self._api.save_settings_with_users(self._ctx.settings_file, users, detects=updated_list)
+            updated_entry = self._api.normalize_detect_entry({**patch, "node_id": nid})
+            if any(d["node_id"] == nid for d in detects):
+                updated_list = [updated_entry if d["node_id"] == nid else d for d in detects]
+            else:
+                updated_list = detects + [updated_entry]
+            self._api.save_settings_with_users(self._ctx.settings_file, users, detects=updated_list)
 
         return {
             "ids": [dev_id],

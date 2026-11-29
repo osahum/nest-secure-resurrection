@@ -60,6 +60,7 @@ data class GuardUiState(
     val usersBusy: Boolean = false,
     val tagsBusy: Boolean = false,
     val pinSheetMode: ArmMode? = null,
+    val pinSheetEndPanic: Boolean = false,
     val pinSheetError: String? = null,
     val usersError: String? = null,
     val tagsError: String? = null,
@@ -314,21 +315,33 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun requestEndPanicAlarm() {
+        _uiState.update { it.copy(pinSheetEndPanic = true, pinSheetMode = null, pinSheetError = null) }
+    }
+
     fun endPanicAlarm(pin: String? = null) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) return
         viewModelScope.launch {
-            _uiState.update { it.copy(commandBusy = true, homeBannerMessage = null) }
+            _uiState.update { it.copy(commandBusy = true, homeBannerMessage = null, pinSheetError = null) }
             try {
                 val res = api.sendPanicCommand(cfg, trigger = false, pin = pin)
                 _uiState.update {
                     it.copy(
-                        homeBannerMessage = if (res.ok) "Panic alarm ended" else (res.error ?: "Unable to end panic alarm"),
+                        pinSheetEndPanic = !res.ok,
+                        pinSheetError = if (res.ok) null else (res.error ?: "Unable to end panic alarm"),
+                        homeBannerMessage = if (res.ok) "Panic alarm ended" else null,
                     )
                 }
-                refreshAll()
+                if (res.ok) refreshAll()
             } catch (e: Exception) {
-                _uiState.update { it.copy(homeBannerMessage = e.message ?: "Failed to end panic alarm") }
+                val msg = e.message ?: "Failed to end panic alarm"
+                _uiState.update {
+                    it.copy(
+                        pinSheetError = if (it.pinSheetEndPanic) msg else null,
+                        homeBannerMessage = if (it.pinSheetEndPanic) null else msg,
+                    )
+                }
             } finally {
                 _uiState.update { it.copy(commandBusy = false) }
             }
@@ -754,7 +767,7 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissPinSheet() {
-        _uiState.update { it.copy(pinSheetMode = null, pinSheetError = null) }
+        _uiState.update { it.copy(pinSheetMode = null, pinSheetEndPanic = false, pinSheetError = null) }
     }
 
     fun submitPinForMode(pin: String) {

@@ -26,6 +26,10 @@ import threading
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:  # pragma: no cover
+    ZoneInfo = None  # type: ignore[assignment,misc]
 
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
@@ -530,9 +534,32 @@ def format_schedule_label(schedule: dict[str, Any] | None) -> str:
     return f"{day_str} • {time_str}"
 
 
+def resolve_utc_offset_minutes(
+    settings_data: dict[str, Any] | None,
+    now_utc: datetime | None = None,
+) -> int:
+    """Resolve current UTC offset in minutes, dynamically tracking DST via IANA timezone_name."""
+    data = settings_data if isinstance(settings_data, dict) else {}
+    tz_name = str(data.get("timezone_name") or "").strip()
+    if tz_name and tz_name.upper() != "UTC" and ZoneInfo is not None:
+        try:
+            ref = now_utc or datetime.now(timezone.utc)
+            off = ref.astimezone(ZoneInfo(tz_name)).utcoffset()
+            if off is not None:
+                return int(round(off.total_seconds() / 60.0))
+        except Exception:
+            pass
+    if "utc_offset_minutes" in data and data["utc_offset_minutes"] is not None:
+        try:
+            return int(data["utc_offset_minutes"])
+        except (TypeError, ValueError):
+            pass
+    return 0
+
+
 def is_schedule_active(
     schedule: dict[str, Any] | None,
-    utc_offset_minutes: int = 180,
+    utc_offset_minutes: int = 0,
     now_utc: datetime | None = None,
 ) -> bool:
     sch = normalize_schedule(schedule)
@@ -558,7 +585,7 @@ def is_schedule_active(
 
 
 def _normalize_users_from_settings(settings_data: dict[str, Any]) -> list[dict[str, Any]]:
-    tz_off = int(settings_data.get("utc_offset_minutes", 180))
+    tz_off = resolve_utc_offset_minutes(settings_data)
     users = settings_data.get("users")
     out: list[dict[str, Any]] = []
     if isinstance(users, list) and users:
@@ -770,7 +797,11 @@ def save_settings_with_users(
 ) -> dict[str, Any]:
     existing = load_settings_raw(settings_file)
     version = int(existing.get("version") or 0) + 1
-    tz_off = int(utc_offset_minutes) if utc_offset_minutes is not None else int(existing.get("utc_offset_minutes", 180))
+    resolved_tz_name = timezone_name if timezone_name is not None else str(existing.get("timezone_name", "UTC"))
+    if utc_offset_minutes is not None:
+        tz_off = int(utc_offset_minutes)
+    else:
+        tz_off = resolve_utc_offset_minutes({**existing, "timezone_name": resolved_tz_name})
     recomputed: list[dict[str, Any]] = []
     for u in users:
         allow_sched = int(u.get("dict_key", 1)) != 1 and str(u.get("role", "")).lower() != "owner"
@@ -2506,6 +2537,7 @@ class GuardApiContext:
         command_file: Path = DEFAULT_COMMAND_FILE,
         command_result_file: Path = DEFAULT_COMMAND_RESULT_FILE,
         remote_control_supported: bool = True,
+        ghome_enabled: bool | None = None,
     ):
         self.state_file = state_file
         self.detects_state_file = detects_state_file or (state_file.parent / "detects-wdm-state.json")
@@ -2526,6 +2558,7 @@ class GuardApiContext:
         self._sse_queues: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
         self._stop_event = threading.Event()
         self._cmd_lock = threading.Lock()
+        self._settings_lock = threading.RLock()
         self._status_lock = threading.Lock()
         self._status_cache_sig: Any = None
         self._status_cache_data: dict[str, Any] | None = None
@@ -2535,6 +2568,7 @@ class GuardApiContext:
             sys.modules[__name__],
             self.ghome_config_file,
             self.ghome_service_account_file,
+            enabled=ghome_enabled,
         )
         self._poller = threading.Thread(target=self._watch_state_loop, daemon=True)
         self._poller.start()
@@ -2621,20 +2655,23 @@ class GuardApiContext:
                     pass
 
     def _sync_scheduled_users_if_needed(self) -> None:
-        if not self.settings_file.exists():
-            return
-        raw = load_settings_raw(self.settings_file)
-        raw_users = raw.get("users")
-        if not isinstance(raw_users, list) or not raw_users:
-            return
-        normalized = _normalize_users_from_settings(raw)
-        changed = False
-        for old_u, new_u in zip(raw_users, normalized):
-            if isinstance(old_u, dict) and bool(old_u.get("enabled", True)) != bool(new_u["enabled"]):
-                changed = True
-                break
-        if changed:
-            save_settings_with_users(self.settings_file, normalized)
+        with self._settings_lock:
+            if not self.settings_file.exists():
+                return
+            raw = load_settings_raw(self.settings_file)
+            raw_users = raw.get("users")
+            if not isinstance(raw_users, list) or not raw_users:
+                return
+            live_tz_off = resolve_utc_offset_minutes(raw)
+            tz_changed = "utc_offset_minutes" in raw and int(raw.get("utc_offset_minutes", 0)) != live_tz_off
+            normalized = _normalize_users_from_settings(raw)
+            changed = tz_changed
+            for old_u, new_u in zip(raw_users, normalized):
+                if isinstance(old_u, dict) and bool(old_u.get("enabled", True)) != bool(new_u["enabled"]):
+                    changed = True
+                    break
+            if changed:
+                save_settings_with_users(self.settings_file, normalized, utc_offset_minutes=live_tz_off)
 
     def _watch_state_loop(self) -> None:
         last_sig: tuple[int, int] | None = None
@@ -2724,6 +2761,7 @@ class GuardApiContext:
 def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
     class GuardApiHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 30.0
 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             # Never log headers, URLs with query params, or request bodies containing PINs/tokens
@@ -2840,7 +2878,7 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/users":
                 raw = load_settings_raw(ctx.settings_file)
-                tz_off = int(raw.get("utc_offset_minutes", 180))
+                tz_off = resolve_utc_offset_minutes(raw)
                 users = _normalize_users_from_settings(raw)
                 self._send_json(HTTPStatus.OK, {"users": [public_user_view(u, tz_off) for u in users]})
                 return
@@ -2865,7 +2903,7 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     {
                         "timezone_name": str(raw.get("timezone_name", "UTC")),
-                        "utc_offset_minutes": int(raw.get("utc_offset_minutes", 180)),
+                        "utc_offset_minutes": resolve_utc_offset_minutes(raw),
                         "guard_room": opts["guard_room"],
                         "guard_label": opts["guard_label"],
                         "version": int(raw.get("version", 1)),
@@ -2888,6 +2926,10 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/events":
+                try:
+                    self.connection.settimeout(None)
+                except OSError:
+                    pass
                 self.send_response(HTTPStatus.OK)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
                 self.send_header("Cache-Control", "no-cache")
@@ -2996,32 +3038,33 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "User name is required"})
                     return
                 role = str(body.get("role") or "Family").strip()[:16]
-                raw = load_settings_raw(ctx.settings_file)
-                tz_off = int(raw.get("utc_offset_minutes", 180))
-                users = _normalize_users_from_settings(raw)
-                used_keys = {u["dict_key"] for u in users}
-                next_key = 1
-                while next_key in used_keys:
-                    next_key += 1
-                allow_sched = next_key != 1 and role.lower() != "owner"
-                sch = normalize_schedule(body.get("schedule"), allow_scheduled=allow_sched)
-                user_enabled = bool(body.get("enabled", True))
-                sched_active = is_schedule_active(sch, tz_off)
-                new_user = {
-                    "id": f"user_{next_key}",
-                    "dict_key": next_key,
-                    "user_id": f"18b430000000{next_key:04x}",
-                    "name": name,
-                    "role": role,
-                    "pin": pin,
-                    "user_enabled": user_enabled,
-                    "enabled": bool(user_enabled and sched_active),
-                    "schedule": sch,
-                    "schedule_active": sched_active,
-                    "schedule_label": format_schedule_label(sch),
-                }
-                users.append(new_user)
-                save_settings_with_users(ctx.settings_file, users)
+                with ctx._settings_lock:
+                    raw = load_settings_raw(ctx.settings_file)
+                    tz_off = resolve_utc_offset_minutes(raw)
+                    users = _normalize_users_from_settings(raw)
+                    used_keys = {u["dict_key"] for u in users}
+                    next_key = 1
+                    while next_key in used_keys:
+                        next_key += 1
+                    allow_sched = next_key != 1 and role.lower() != "owner"
+                    sch = normalize_schedule(body.get("schedule"), allow_scheduled=allow_sched)
+                    user_enabled = bool(body.get("enabled", True))
+                    sched_active = is_schedule_active(sch, tz_off)
+                    new_user = {
+                        "id": f"user_{next_key}",
+                        "dict_key": next_key,
+                        "user_id": f"18b430000000{next_key:04x}",
+                        "name": name,
+                        "role": role,
+                        "pin": pin,
+                        "user_enabled": user_enabled,
+                        "enabled": bool(user_enabled and sched_active),
+                        "schedule": sch,
+                        "schedule_active": sched_active,
+                        "schedule_label": format_schedule_label(sch),
+                    }
+                    users.append(new_user)
+                    save_settings_with_users(ctx.settings_file, users)
                 self._send_json(HTTPStatus.CREATED, {"user": public_user_view(new_user, tz_off)})
                 return
 
@@ -3052,57 +3095,58 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Nest Tag signature verification failed"})
                         return
 
-                raw = load_settings_raw(ctx.settings_file)
-                users = _normalize_users_from_settings(raw)
-                person = _find_person(users, body.get("user_id"))
-                if person is None:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Assigned person not found"})
-                    return
-
-                tokens = _normalize_nfc_tokens(raw.get("nfc_tokens"))
-                serial = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("serial") or ""))[:32]
-                default_label = f"{person['name']}'s Tag" if person.get("name") else "Nest Tag"
-                existing_tag = next((t for t in tokens if t["token_id"] == token_id), None)
-                now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                if existing_tag is not None:
-                    existing_tag["public_key_hex"] = key_hex
-                    if serial:
-                        existing_tag["serial"] = serial
-                    if "label" in body:
-                        existing_tag["label"] = _clean_tag_label(body.get("label"), default=existing_tag["label"])
-                    existing_tag["user_id"] = str(person["user_id"]).lower()
-                    if "enabled" in body:
-                        existing_tag["tag_on"] = bool(body.get("enabled"))
-                    else:
-                        existing_tag["tag_on"] = True
-                    updated = True
-                else:
-                    if len(tokens) >= MAX_NFC_TAGS:
-                        self._send_json(
-                            HTTPStatus.BAD_REQUEST,
-                            {"error": f"Maximum of {MAX_NFC_TAGS} Nest Tags reached"},
-                        )
+                with ctx._settings_lock:
+                    raw = load_settings_raw(ctx.settings_file)
+                    users = _normalize_users_from_settings(raw)
+                    person = _find_person(users, body.get("user_id"))
+                    if person is None:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Assigned person not found"})
                         return
-                    used_keys = {int(t["dict_key"]) for t in tokens}
-                    next_dk = 1
-                    while next_dk in used_keys:
-                        next_dk += 1
-                    tokens.append(
-                        {
-                            "dict_key": next_dk,
-                            "token_id": token_id,
-                            "user_id": str(person["user_id"]).lower(),
-                            "public_key_hex": key_hex,
-                            "serial": serial,
-                            "label": _clean_tag_label(body.get("label"), default=default_label),
-                            "tag_on": bool(body.get("enabled", True)),
-                            "enabled": bool(body.get("enabled", True)),
-                            "added_utc": now_utc,
-                        }
-                    )
-                    updated = False
 
-                saved = save_settings_with_users(ctx.settings_file, users, nfc_tokens=tokens)
+                    tokens = _normalize_nfc_tokens(raw.get("nfc_tokens"))
+                    serial = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("serial") or ""))[:32]
+                    default_label = f"{person['name']}'s Tag" if person.get("name") else "Nest Tag"
+                    existing_tag = next((t for t in tokens if t["token_id"] == token_id), None)
+                    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if existing_tag is not None:
+                        existing_tag["public_key_hex"] = key_hex
+                        if serial:
+                            existing_tag["serial"] = serial
+                        if "label" in body:
+                            existing_tag["label"] = _clean_tag_label(body.get("label"), default=existing_tag["label"])
+                        existing_tag["user_id"] = str(person["user_id"]).lower()
+                        if "enabled" in body:
+                            existing_tag["tag_on"] = bool(body.get("enabled"))
+                        else:
+                            existing_tag["tag_on"] = True
+                        updated = True
+                    else:
+                        if len(tokens) >= MAX_NFC_TAGS:
+                            self._send_json(
+                                HTTPStatus.BAD_REQUEST,
+                                {"error": f"Maximum of {MAX_NFC_TAGS} Nest Tags reached"},
+                            )
+                            return
+                        used_keys = {int(t["dict_key"]) for t in tokens}
+                        next_dk = 1
+                        while next_dk in used_keys:
+                            next_dk += 1
+                        tokens.append(
+                            {
+                                "dict_key": next_dk,
+                                "token_id": token_id,
+                                "user_id": str(person["user_id"]).lower(),
+                                "public_key_hex": key_hex,
+                                "serial": serial,
+                                "label": _clean_tag_label(body.get("label"), default=default_label),
+                                "tag_on": bool(body.get("enabled", True)),
+                                "enabled": bool(body.get("enabled", True)),
+                                "added_utc": now_utc,
+                            }
+                        )
+                        updated = False
+
+                    saved = save_settings_with_users(ctx.settings_file, users, nfc_tokens=tokens)
                 saved_tokens = saved.get("nfc_tokens") or []
                 saved_entry = next((t for t in saved_tokens if t["token_id"] == token_id), None)
                 self._send_json(
@@ -3122,7 +3166,7 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "mode must be HOME_AND_GUARDING or AWAY_AND_GUARDING"})
                     return
                 raw = load_settings_raw(ctx.settings_file)
-                tz_off = int(raw.get("utc_offset_minutes", 180))
+                tz_off = resolve_utc_offset_minutes(raw)
                 users = _normalize_users_from_settings(raw)
                 supplied_pin = str(body.get("pin") or "").strip()
                 if supplied_pin:
@@ -3194,7 +3238,7 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "PIN is required to disarm"})
                     return
                 raw = load_settings_raw(ctx.settings_file)
-                tz_off = int(raw.get("utc_offset_minutes", 180))
+                tz_off = resolve_utc_offset_minutes(raw)
                 users = _normalize_users_from_settings(raw)
                 pin_match = next((u for u in users if hmac.compare_digest(pin, u["pin"])), None)
                 if pin_match is None:
@@ -3254,8 +3298,14 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 actor_uid = str(body.get("user_id") or (owner["user_id"] if owner else "18b4300000000001"))
                 if action == "END":
                     pin = str(body.get("pin") or "").strip()
-                    tz_off = int(raw.get("utc_offset_minutes", 180))
-                    if pin:
+                    tz_off = resolve_utc_offset_minutes(raw)
+                    if users:
+                        if not pin:
+                            self._send_json(
+                                HTTPStatus.FORBIDDEN,
+                                {"ok": False, "outcome": "PIN_REQUIRED", "error": "Passcode required to end panic alarm"},
+                            )
+                            return
                         pin_match = next((u for u in users if hmac.compare_digest(pin, u["pin"])), None)
                         if pin_match is None:
                             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "outcome": "INVALID_PIN", "error": "Incorrect passcode"})
@@ -3302,7 +3352,7 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "setup_code must be 6 alphanumeric characters"})
                     return
                 if not ctx.detect_enroll_script.exists():
-                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "detect_enroll.py not installed on Wyse"})
+                    self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": "detect_enroll.py not installed on server"})
                     return
                 try:
                     pair_cmd = _build_detect_pair_command(ctx.detect_enroll_script, ctx.gateway_container)
@@ -3340,23 +3390,24 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 if not paired_nid:
                     self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "Paired device missing node_id"})
                     return
-                raw_cfg = load_settings_raw(ctx.settings_file)
-                users = _normalize_users_from_settings(raw_cfg)
-                detects = _normalize_detects_from_settings(raw_cfg)
-                existing_entry = next((d for d in detects if d["node_id"] == paired_nid), {})
-                new_entry = normalize_detect_entry(
-                    {
-                        **existing_entry,
-                        "node_id": paired_nid,
-                        **{
-                            k: body[k]
-                            for k in ("placement", "where_id", "where_label", "fixture_label")
-                            if k in body and body[k] is not None
-                        },
-                    }
-                )
-                updated_detects = [d for d in detects if d["node_id"] != paired_nid] + [new_entry]
-                saved = save_settings_with_users(ctx.settings_file, users, detects=updated_detects)
+                with ctx._settings_lock:
+                    raw_cfg = load_settings_raw(ctx.settings_file)
+                    users = _normalize_users_from_settings(raw_cfg)
+                    detects = _normalize_detects_from_settings(raw_cfg)
+                    existing_entry = next((d for d in detects if d["node_id"] == paired_nid), {})
+                    new_entry = normalize_detect_entry(
+                        {
+                            **existing_entry,
+                            "node_id": paired_nid,
+                            **{
+                                k: body[k]
+                                for k in ("placement", "where_id", "where_label", "fixture_label")
+                                if k in body and body[k] is not None
+                            },
+                        }
+                    )
+                    updated_detects = [d for d in detects if d["node_id"] != paired_nid] + [new_entry]
+                    saved = save_settings_with_users(ctx.settings_file, users, detects=updated_detects)
                 ctx.notify_homegraph_sync()
                 live_list = decode_detects_state(ctx.detects_state_file, saved)
                 matched = next((d for d in live_list if d["node_id"] == paired_nid), {**new_entry, "online": False, "paired": True})
@@ -3389,15 +3440,16 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/guard-options/reset":
-                raw = load_settings_raw(ctx.settings_file)
-                users = _normalize_users_from_settings(raw)
-                reset_vals = {
-                    **DEFAULT_GUARD_OPTIONS,
-                    "where_id": raw.get("where_id"),
-                    "guard_room": raw.get("guard_room", ""),
-                    "guard_label": raw.get("guard_label", "Nest Guard"),
-                }
-                saved = save_settings_with_users(ctx.settings_file, users, guard_options=reset_vals)
+                with ctx._settings_lock:
+                    raw = load_settings_raw(ctx.settings_file)
+                    users = _normalize_users_from_settings(raw)
+                    reset_vals = {
+                        **DEFAULT_GUARD_OPTIONS,
+                        "where_id": raw.get("where_id"),
+                        "guard_room": raw.get("guard_room", ""),
+                        "guard_label": raw.get("guard_label", "Nest Guard"),
+                    }
+                    saved = save_settings_with_users(ctx.settings_file, users, guard_options=reset_vals)
                 opts = normalize_guard_options(saved)
                 self._send_json(HTTPStatus.OK, {"guard_options": opts, "version": saved["version"]})
                 return
@@ -3432,10 +3484,11 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/guard-options":
-                raw = load_settings_raw(ctx.settings_file)
-                old_opts = normalize_guard_options(raw)
-                users = _normalize_users_from_settings(raw)
-                saved = save_settings_with_users(ctx.settings_file, users, guard_options=body)
+                with ctx._settings_lock:
+                    raw = load_settings_raw(ctx.settings_file)
+                    old_opts = normalize_guard_options(raw)
+                    users = _normalize_users_from_settings(raw)
+                    saved = save_settings_with_users(ctx.settings_file, users, guard_options=body)
                 opts = normalize_guard_options(saved)
                 if (
                     opts["guard_room"] != old_opts["guard_room"]
@@ -3446,24 +3499,28 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/v1/settings":
-                raw = load_settings_raw(ctx.settings_file)
-                old_opts = normalize_guard_options(raw)
-                tz = str(body.get("timezone_name") or raw.get("timezone_name") or "UTC").strip()
-                off = body.get("utc_offset_minutes", raw.get("utc_offset_minutes", 180))
-                if not tz or not isinstance(off, int):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "timezone_name and utc_offset_minutes must be valid"})
-                    return
-                guard_room = body.get("guard_room")
-                guard_label = body.get("guard_label")
-                users = _normalize_users_from_settings(raw)
-                saved = save_settings_with_users(
-                    ctx.settings_file,
-                    users,
-                    timezone_name=tz,
-                    utc_offset_minutes=off,
-                    guard_room=str(guard_room) if guard_room is not None else None,
-                    guard_label=str(guard_label) if guard_label is not None else None,
-                )
+                with ctx._settings_lock:
+                    raw = load_settings_raw(ctx.settings_file)
+                    old_opts = normalize_guard_options(raw)
+                    tz = str(body.get("timezone_name") or raw.get("timezone_name") or "UTC").strip()
+                    if "utc_offset_minutes" in body and body.get("utc_offset_minutes") is not None:
+                        off = body.get("utc_offset_minutes")
+                    else:
+                        off = resolve_utc_offset_minutes({**raw, "timezone_name": tz})
+                    if not tz or not isinstance(off, int) or isinstance(off, bool):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "timezone_name and utc_offset_minutes must be valid"})
+                        return
+                    guard_room = body.get("guard_room")
+                    guard_label = body.get("guard_label")
+                    users = _normalize_users_from_settings(raw)
+                    saved = save_settings_with_users(
+                        ctx.settings_file,
+                        users,
+                        timezone_name=tz,
+                        utc_offset_minutes=off,
+                        guard_room=str(guard_room) if guard_room is not None else None,
+                        guard_label=str(guard_label) if guard_label is not None else None,
+                    )
                 opts = normalize_guard_options(saved)
                 if (
                     opts["guard_room"] != old_opts["guard_room"]
@@ -3485,50 +3542,52 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
 
             if path.startswith("/api/v1/users/"):
                 uid = path.rsplit("/", 1)[-1]
-                raw = load_settings_raw(ctx.settings_file)
-                tz_off = int(raw.get("utc_offset_minutes", 180))
-                users = _normalize_users_from_settings(raw)
-                target = next((u for u in users if u["id"] == uid), None)
-                if target is None:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "User not found"})
-                    return
-                if "name" in body:
-                    nm = str(body["name"]).strip()[:32]
-                    if not nm:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "User name cannot be empty"})
+                with ctx._settings_lock:
+                    raw = load_settings_raw(ctx.settings_file)
+                    tz_off = resolve_utc_offset_minutes(raw)
+                    users = _normalize_users_from_settings(raw)
+                    target = next((u for u in users if u["id"] == uid), None)
+                    if target is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "User not found"})
                         return
-                    target["name"] = nm
-                if "role" in body:
-                    target["role"] = str(body["role"]).strip()[:16] or target["role"]
-                if "enabled" in body:
-                    target["user_enabled"] = bool(body["enabled"])
-                if "schedule" in body:
-                    allow_sched = target["dict_key"] != 1 and target["role"].lower() != "owner"
-                    target["schedule"] = normalize_schedule(body.get("schedule"), allow_scheduled=allow_sched)
-                if "pin" in body and body["pin"] is not None:
-                    try:
-                        target["pin"] = guard_alarm.validate_pin(str(body["pin"]))
-                    except ValueError as exc:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                        return
-                save_settings_with_users(ctx.settings_file, users)
+                    if "name" in body:
+                        nm = str(body["name"]).strip()[:32]
+                        if not nm:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "User name cannot be empty"})
+                            return
+                        target["name"] = nm
+                    if "role" in body:
+                        target["role"] = str(body["role"]).strip()[:16] or target["role"]
+                    if "enabled" in body:
+                        target["user_enabled"] = bool(body["enabled"])
+                    if "schedule" in body:
+                        allow_sched = target["dict_key"] != 1 and target["role"].lower() != "owner"
+                        target["schedule"] = normalize_schedule(body.get("schedule"), allow_scheduled=allow_sched)
+                    if "pin" in body and body["pin"] is not None:
+                        try:
+                            target["pin"] = guard_alarm.validate_pin(str(body["pin"]))
+                        except ValueError as exc:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                            return
+                    save_settings_with_users(ctx.settings_file, users)
                 self._send_json(HTTPStatus.OK, {"user": public_user_view(target, tz_off)})
                 return
 
             m_det_set = re.match(r"^/api/v1/detects/([0-9a-fA-F]{16})/settings$", path)
             if m_det_set:
                 nid = m_det_set.group(1).lower()
-                raw_cfg = load_settings_raw(ctx.settings_file)
-                users = _normalize_users_from_settings(raw_cfg)
-                detects = _normalize_detects_from_settings(raw_cfg)
-                cur_entry = next((d for d in detects if d["node_id"] == nid), {"node_id": nid})
-                try:
-                    updated_entry = normalize_detect_entry({**cur_entry, **body, "node_id": nid})
-                except ValueError as exc:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                    return
-                updated_list = [d for d in detects if d["node_id"] != nid] + [updated_entry]
-                saved = save_settings_with_users(ctx.settings_file, users, detects=updated_list)
+                with ctx._settings_lock:
+                    raw_cfg = load_settings_raw(ctx.settings_file)
+                    users = _normalize_users_from_settings(raw_cfg)
+                    detects = _normalize_detects_from_settings(raw_cfg)
+                    cur_entry = next((d for d in detects if d["node_id"] == nid), {"node_id": nid})
+                    try:
+                        updated_entry = normalize_detect_entry({**cur_entry, **body, "node_id": nid})
+                    except ValueError as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                    updated_list = [d for d in detects if d["node_id"] != nid] + [updated_entry]
+                    saved = save_settings_with_users(ctx.settings_file, users, detects=updated_list)
                 if (
                     updated_entry.get("fixture_label") != cur_entry.get("fixture_label")
                     or updated_entry.get("where_label") != cur_entry.get("where_label")
@@ -3548,24 +3607,25 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
             m_tag_put = re.match(r"^/api/v1/nfc-tags/([0-9a-fA-F]{16})$", path)
             if m_tag_put:
                 token_id = m_tag_put.group(1).lower()
-                raw = load_settings_raw(ctx.settings_file)
-                users = _normalize_users_from_settings(raw)
-                tokens = _normalize_nfc_tokens(raw.get("nfc_tokens"))
-                target = next((t for t in tokens if t["token_id"] == token_id), None)
-                if target is None:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Nest Tag not found"})
-                    return
-                if "label" in body:
-                    target["label"] = _clean_tag_label(body.get("label"), default=target["label"])
-                if "user_id" in body and body["user_id"] is not None:
-                    person = _find_person(users, body.get("user_id"))
-                    if person is None:
-                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Assigned person not found"})
+                with ctx._settings_lock:
+                    raw = load_settings_raw(ctx.settings_file)
+                    users = _normalize_users_from_settings(raw)
+                    tokens = _normalize_nfc_tokens(raw.get("nfc_tokens"))
+                    target = next((t for t in tokens if t["token_id"] == token_id), None)
+                    if target is None:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Nest Tag not found"})
                         return
-                    target["user_id"] = str(person["user_id"]).lower()
-                if "enabled" in body and body["enabled"] is not None:
-                    target["tag_on"] = bool(body["enabled"])
-                saved = save_settings_with_users(ctx.settings_file, users, nfc_tokens=tokens)
+                    if "label" in body:
+                        target["label"] = _clean_tag_label(body.get("label"), default=target["label"])
+                    if "user_id" in body and body["user_id"] is not None:
+                        person = _find_person(users, body.get("user_id"))
+                        if person is None:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Assigned person not found"})
+                            return
+                        target["user_id"] = str(person["user_id"]).lower()
+                    if "enabled" in body and body["enabled"] is not None:
+                        target["tag_on"] = bool(body["enabled"])
+                    saved = save_settings_with_users(ctx.settings_file, users, nfc_tokens=tokens)
                 saved_tokens = saved.get("nfc_tokens") or []
                 saved_entry = next((t for t in saved_tokens if t["token_id"] == token_id), None)
                 self._send_json(
@@ -3586,28 +3646,30 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
             path = urlparse(self.path).path
             if path.startswith("/api/v1/users/"):
                 uid = path.rsplit("/", 1)[-1]
-                users = _normalize_users_from_settings(load_settings_raw(ctx.settings_file))
-                if len(users) <= 1:
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Cannot delete the last passcode user"})
-                    return
-                filtered = [u for u in users if u["id"] != uid]
-                if len(filtered) == len(users):
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "User not found"})
-                    return
-                save_settings_with_users(ctx.settings_file, filtered)
+                with ctx._settings_lock:
+                    users = _normalize_users_from_settings(load_settings_raw(ctx.settings_file))
+                    if len(users) <= 1:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Cannot delete the last passcode user"})
+                        return
+                    filtered = [u for u in users if u["id"] != uid]
+                    if len(filtered) == len(users):
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "User not found"})
+                        return
+                    save_settings_with_users(ctx.settings_file, filtered)
                 self._send_json(HTTPStatus.OK, {"deleted": uid})
                 return
             m_tag_del = re.match(r"^/api/v1/nfc-tags/([0-9a-fA-F]{16})$", path)
             if m_tag_del:
                 token_id = m_tag_del.group(1).lower()
-                raw = load_settings_raw(ctx.settings_file)
-                users = _normalize_users_from_settings(raw)
-                tokens = _normalize_nfc_tokens(raw.get("nfc_tokens"))
-                filtered = [t for t in tokens if t["token_id"] != token_id]
-                if len(filtered) == len(tokens):
-                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "Nest Tag not found"})
-                    return
-                saved = save_settings_with_users(ctx.settings_file, users, nfc_tokens=filtered)
+                with ctx._settings_lock:
+                    raw = load_settings_raw(ctx.settings_file)
+                    users = _normalize_users_from_settings(raw)
+                    tokens = _normalize_nfc_tokens(raw.get("nfc_tokens"))
+                    filtered = [t for t in tokens if t["token_id"] != token_id]
+                    if len(filtered) == len(tokens):
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Nest Tag not found"})
+                        return
+                    saved = save_settings_with_users(ctx.settings_file, users, nfc_tokens=filtered)
                 saved_tokens = saved.get("nfc_tokens") or []
                 self._send_json(
                     HTTPStatus.OK,
@@ -3636,11 +3698,12 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                             return
                 except Exception:
                     pass
-                raw_cfg = load_settings_raw(ctx.settings_file)
-                users = _normalize_users_from_settings(raw_cfg)
-                detects = _normalize_detects_from_settings(raw_cfg)
-                filtered = [d for d in detects if d["node_id"] != nid]
-                save_settings_with_users(ctx.settings_file, users, detects=filtered)
+                with ctx._settings_lock:
+                    raw_cfg = load_settings_raw(ctx.settings_file)
+                    users = _normalize_users_from_settings(raw_cfg)
+                    detects = _normalize_detects_from_settings(raw_cfg)
+                    filtered = [d for d in detects if d["node_id"] != nid]
+                    save_settings_with_users(ctx.settings_file, users, detects=filtered)
                 ctx.notify_homegraph_sync()
                 if ctx.detects_state_file.exists():
                     try:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy the owner-operated OpenWeave v2 stack (directory, pairing, gateway) on the Wyse."""
+"""Deploy the owner-operated OpenWeave v2 stack (directory, pairing, gateway) on this Linux host."""
 
 from __future__ import annotations
 
@@ -142,27 +142,11 @@ def stage_files() -> Path:
     return accounts_dir
 
 
-def stop_and_preserve_legacy() -> None:
+def stop_and_replace_containers() -> None:
     existing = set(docker("ps", "-a", "--format", "{{.Names}}").splitlines())
-    for legacy in ("nest-directory", "nest-router", "nest-pairing"):
-        if legacy in existing:
-            docker("stop", legacy)
-
-    for v1_name in ("wyse-owner-directory", "wyse-owner-pairing"):
-        if v1_name in existing:
-            backup = f"{v1_name}-v1"
-            cmd_line = docker("inspect", "--format", "{{.Config.Entrypoint}}", v1_name).strip()
-            if "owner-service-v2" in cmd_line:
-                docker("rm", "-f", v1_name)
-            else:
-                docker("stop", v1_name)
-                if backup not in existing:
-                    docker("rename", v1_name, backup)
-                else:
-                    docker("rm", "-f", v1_name)
-
-    if "wyse-owner-gateway" in existing:
-        docker("rm", "-f", "wyse-owner-gateway")
+    for cname in ("wyse-owner-directory", "wyse-owner-pairing", "wyse-owner-gateway"):
+        if cname in existing:
+            docker("rm", "-f", cname)
 
 
 def start_v2_containers(accounts_dir: Path) -> None:
@@ -322,7 +306,7 @@ def start_v2_containers(accounts_dir: Path) -> None:
 
 
 def main() -> int:
-    stop_and_preserve_legacy()
+    stop_and_replace_containers()
     accounts_dir = stage_files()
     start_v2_containers(accounts_dir)
     return 0

@@ -206,7 +206,7 @@ Or from the command line on your server (runs inside the gateway container's tun
 ## Step 6 — Install & Configure the Android App
 
 ### Option A: Download Pre-Built APK
-1. Download `NestSecureResurrection-v1.0.0.apk` from the **[GitHub Releases](../../releases)** page onto your Android phone.
+1. Download `NestSecureResurrection-v1.0.1.apk` from the **[GitHub Releases](../../releases)** page onto your Android phone.
 2. Install the APK (enable *Install unknown apps* for your browser/file manager if prompted).
 
 ### Option B: Build the APK Yourself from Source

@@ -610,7 +610,7 @@ struct GuardSettingsConfig {
     std::vector<GuardUserEntry> users;
     std::vector<DetectSettingsEntry> detects;
     std::string timezoneName = "UTC";
-    int32_t utcOffsetMinutes = 180;
+    int32_t utcOffsetMinutes = 0;
     uint32_t exitAllowanceSec = 60U;
     uint32_t prealarmAwaySec = 30U;
     uint32_t prealarmHomeSec = 30U;
@@ -1187,7 +1187,7 @@ static bool LoadGuardSettings(const std::string &path, GuardSettingsConfig &out,
     }
 
     ExtractJsonString(json, "timezone_name", out.timezoneName);
-    int64_t offMin = 180;
+    int64_t offMin = 0;
     if (ExtractJsonInt64(json, "utc_offset_minutes", offMin))
         out.utcOffsetMinutes = static_cast<int32_t>(offMin);
     int64_t val = 0;

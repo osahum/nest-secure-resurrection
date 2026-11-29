@@ -960,7 +960,9 @@ class WyseGuardApiTests(unittest.TestCase):
                 command_file=cmd_file,
                 command_result_file=res_file,
                 remote_control_supported=True,
+                ghome_enabled=True,
             )
+            ctx.ghome._pin_fail_delay_sec = 0.0
             server = ThreadingHTTPServer(("127.0.0.1", 0), api_mod.make_handler(ctx))
             port = server.server_address[1]
             t = threading.Thread(target=server.serve_forever, daemon=True)
@@ -983,11 +985,14 @@ class WyseGuardApiTests(unittest.TestCase):
                     return json.loads(resp.read().decode("utf-8"))
 
             try:
-                # 1. Config file auto-created with mode 0600 and defaults
+                # 1. Config file auto-created with mode 0600 and random per-install client_id
                 self.assertTrue(ghome_cfg_file.exists())
                 self.assertEqual(ghome_cfg_file.stat().st_mode & 0o777, 0o600)
                 cfg = json.loads(ghome_cfg_file.read_text(encoding="utf-8"))
-                self.assertEqual(cfg["client_id"], "nest-guard-wyse")
+                client_id = cfg["client_id"]
+                self.assertTrue(client_id.startswith("nsr-"))
+                self.assertGreaterEqual(len(client_id), 20)
+                self.assertNotEqual(client_id, "nest-guard-wyse")
                 self.assertEqual(cfg["agent_user_id"], "nest-guard-home-owner")
                 self.assertEqual(len(cfg["client_secret"]), 64)
                 client_secret = cfg["client_secret"]
@@ -995,8 +1000,8 @@ class WyseGuardApiTests(unittest.TestCase):
                 # 2. GET /ghome/oauth/authorize rejects bad redirect_uri & bad client_id
                 for bad_qs in (
                     {"client_id": "wrong", "redirect_uri": redirect_uri, "state": "s1", "response_type": "code"},
-                    {"client_id": "nest-guard-wyse", "redirect_uri": "https://evil.example/cb", "state": "s1", "response_type": "code"},
-                    {"client_id": "nest-guard-wyse", "redirect_uri": redirect_uri, "state": "s1", "response_type": "token"},
+                    {"client_id": client_id, "redirect_uri": "https://evil.example/cb", "state": "s1", "response_type": "code"},
+                    {"client_id": client_id, "redirect_uri": redirect_uri, "state": "s1", "response_type": "token"},
                 ):
                     with self.assertRaises(urllib.error.HTTPError) as err_ctx:
                         urllib.request.urlopen(f"{base}/ghome/oauth/authorize?{urllib.parse.urlencode(bad_qs)}")
@@ -1005,7 +1010,7 @@ class WyseGuardApiTests(unittest.TestCase):
                 # 3. GET /ghome/oauth/authorize renders HTML page with hidden inputs & passcode input
                 auth_qs = urllib.parse.urlencode(
                     {
-                        "client_id": "nest-guard-wyse",
+                        "client_id": client_id,
                         "redirect_uri": redirect_uri,
                         "state": "xyz123",
                         "response_type": "code",
@@ -1029,7 +1034,7 @@ class WyseGuardApiTests(unittest.TestCase):
                 for bad_pin in ("0000", "9999"):
                     form_data = urllib.parse.urlencode(
                         {
-                            "client_id": "nest-guard-wyse",
+                            "client_id": client_id,
                             "redirect_uri": redirect_uri,
                             "state": "xyz123",
                             "pin": bad_pin,
@@ -1051,7 +1056,7 @@ class WyseGuardApiTests(unittest.TestCase):
                 # 5. POST /ghome/oauth/authorize succeeds with valid PIN -> 302 with code & state
                 ok_form = urllib.parse.urlencode(
                     {
-                        "client_id": "nest-guard-wyse",
+                        "client_id": client_id,
                         "redirect_uri": redirect_uri,
                         "state": "xyz123",
                         "pin": "5566",
@@ -1081,7 +1086,7 @@ class WyseGuardApiTests(unittest.TestCase):
                     data=urllib.parse.urlencode(
                         {
                             "grant_type": "authorization_code",
-                            "client_id": "nest-guard-wyse",
+                            "client_id": client_id,
                             "client_secret": "bad-secret",
                             "code": auth_code,
                             "redirect_uri": redirect_uri,
@@ -1093,7 +1098,7 @@ class WyseGuardApiTests(unittest.TestCase):
                 self.assertIn(bad_tok_ctx.exception.code, (400, 401))
 
                 # 7. POST /ghome/oauth/token with HTTP Basic auth exchanges code for access + refresh tokens
-                basic_creds = base64.b64encode(f"nest-guard-wyse:{client_secret}".encode("utf-8")).decode("ascii")
+                basic_creds = base64.b64encode(f"{client_id}:{client_secret}".encode("utf-8")).decode("ascii")
                 req_tok = urllib.request.Request(
                     f"{base}/ghome/oauth/token",
                     method="POST",
@@ -1129,7 +1134,7 @@ class WyseGuardApiTests(unittest.TestCase):
                     data=json.dumps(
                         {
                             "grant_type": "refresh_token",
-                            "client_id": "nest-guard-wyse",
+                            "client_id": client_id,
                             "client_secret": client_secret,
                             "refresh_token": refresh_token,
                         }
@@ -1627,7 +1632,9 @@ class WyseGuardApiTests(unittest.TestCase):
                 command_file=cmd_file,
                 command_result_file=res_file,
                 remote_control_supported=True,
+                ghome_enabled=True,
             )
+            ctx.ghome._pin_fail_delay_sec = 0.0
             access_token = ctx.ghome._issue_tokens("nest-guard-home-owner", include_refresh=True)["access_token"]
             server = ThreadingHTTPServer(("127.0.0.1", 0), api_mod.make_handler(ctx))
             port = server.server_address[1]
@@ -2403,6 +2410,7 @@ class WyseGuardApiTests(unittest.TestCase):
                 command_file=cmd_file,
                 command_result_file=res_file,
                 remote_control_supported=True,
+                ghome_enabled=True,
             )
             server = ThreadingHTTPServer(("127.0.0.1", 0), api_mod.make_handler(ctx))
             port = server.server_address[1]
@@ -2898,6 +2906,168 @@ class WyseGuardApiTests(unittest.TestCase):
         self.assertFalse(det["battery_degraded"])
         self.assertIsNone(det["battery_voltage_v"])
         self.assertIsNone(det["battery_resistance_ohm"])
+
+    def test_v101_security_hardening_ghome_opt_in_lockout_panic_pin_and_dst(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_file = root / "state.json"
+            detects_file = root / "detects.json"
+            settings_file = root / "settings.json"
+            token_file = root / "api-token"
+            ghome_cfg_file = root / "ghome-config.json"
+            history_db = root / "history.sqlite"
+            cmd_file = root / "cmd.json"
+            res_file = root / "res.json"
+
+            state_file.write_text(json.dumps({"guard_node_id": "18b4300000000001"}), encoding="utf-8")
+            detects_file.write_text(json.dumps({"detects": {}}), encoding="utf-8")
+            settings_file.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "timezone_name": "America/New_York",
+                        "users": [
+                            {"id": "user_1", "dict_key": 1, "user_id": "18b4300000000001", "name": "Owner", "role": "Owner", "pin": "4321", "user_enabled": True, "enabled": True}
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. Dynamic DST offset resolution via IANA timezone_name
+            jan_utc = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
+            jul_utc = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
+            self.assertEqual(api_mod.resolve_utc_offset_minutes({"timezone_name": "America/New_York"}, now_utc=jan_utc), -300)
+            self.assertEqual(api_mod.resolve_utc_offset_minutes({"timezone_name": "America/New_York"}, now_utc=jul_utc), -240)
+            self.assertEqual(api_mod.resolve_utc_offset_minutes({}), 0)
+
+            # 2. Google Home bridge is disabled by default -> 404 & no ghome-config.json created
+            ctx_off = api_mod.GuardApiContext(
+                state_file=state_file,
+                detects_state_file=detects_file,
+                settings_file=settings_file,
+                token_file=token_file,
+                ghome_config_file=ghome_cfg_file,
+                history_db=history_db,
+                command_file=cmd_file,
+                command_result_file=res_file,
+                remote_control_supported=True,
+            )
+            self.assertFalse(ctx_off.ghome.enabled)
+            self.assertFalse(ghome_cfg_file.exists())
+            srv_off = ThreadingHTTPServer(("127.0.0.1", 0), api_mod.make_handler(ctx_off))
+            port_off = srv_off.server_address[1]
+            t_off = threading.Thread(target=srv_off.serve_forever, daemon=True)
+            t_off.start()
+            try:
+                with self.assertRaises(urllib.error.HTTPError) as e_off:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port_off}/ghome/oauth/authorize?client_id=x")
+                self.assertEqual(e_off.exception.code, 404)
+
+                # 3. Panic END requires valid keypad PIN (403 when omitted or wrong)
+                tok = ctx_off.token
+                for payload, expected_outcome in (
+                    ({"action": "END"}, "PIN_REQUIRED"),
+                    ({"action": "END", "pin": "0000"}, "INVALID_PIN"),
+                ):
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port_off}/api/v1/command/panic",
+                        method="POST",
+                        headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                        data=json.dumps(payload).encode(),
+                    )
+                    with self.assertRaises(urllib.error.HTTPError) as e_pan:
+                        urllib.request.urlopen(req)
+                    self.assertEqual(e_pan.exception.code, 403)
+                    body = json.loads(e_pan.exception.read().decode())
+                    self.assertEqual(body["outcome"], expected_outcome)
+
+                # 4. Concurrent settings writes preserve all changes under _settings_lock
+                errors: list[Exception] = []
+
+                def _create_user(idx: int) -> None:
+                    try:
+                        req = urllib.request.Request(
+                            f"http://127.0.0.1:{port_off}/api/v1/users",
+                            method="POST",
+                            headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+                            data=json.dumps({"name": f"Member{idx}", "role": "Family", "pin": f"{1000 + idx}"}).encode(),
+                        )
+                        with urllib.request.urlopen(req) as resp:
+                            self.assertEqual(resp.status, 201)
+                    except Exception as exc:
+                        errors.append(exc)
+
+                threads = [threading.Thread(target=_create_user, args=(i,)) for i in range(6)]
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join(timeout=10)
+                self.assertEqual(errors, [])
+                saved = json.loads(settings_file.read_text(encoding="utf-8"))
+                self.assertEqual(len(saved["users"]), 7)
+            finally:
+                ctx_off.stop()
+                srv_off.shutdown()
+                srv_off.server_close()
+
+            # 5. OAuth PIN oracle lockout: 5 wrong PINs -> 429 Too Many Requests with Retry-After
+            ctx_on = api_mod.GuardApiContext(
+                state_file=state_file,
+                detects_state_file=detects_file,
+                settings_file=settings_file,
+                token_file=token_file,
+                ghome_config_file=ghome_cfg_file,
+                history_db=history_db,
+                command_file=cmd_file,
+                command_result_file=res_file,
+                remote_control_supported=True,
+                ghome_enabled=True,
+            )
+            ctx_on.ghome._pin_fail_delay_sec = 0.0
+            cid = ctx_on.ghome.ensure_config()["client_id"]
+            srv_on = ThreadingHTTPServer(("127.0.0.1", 0), api_mod.make_handler(ctx_on))
+            port_on = srv_on.server_address[1]
+            t_on = threading.Thread(target=srv_on.serve_forever, daemon=True)
+            t_on.start()
+            try:
+                redir = "https://oauth-redirect.googleusercontent.com/r/test-proj"
+                for attempt in range(5):
+                    form = urllib.parse.urlencode(
+                        {"client_id": cid, "redirect_uri": redir, "state": "s1", "pin": f"999{attempt}"}
+                    ).encode()
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port_on}/ghome/oauth/authorize",
+                        method="POST",
+                        headers={"Content-Type": "application/x-www-form-urlencoded"},
+                        data=form,
+                    )
+                    if attempt < 4:
+                        with urllib.request.urlopen(req) as resp:
+                            self.assertEqual(resp.status, 200)
+                    else:
+                        with self.assertRaises(urllib.error.HTTPError) as e_lock:
+                            urllib.request.urlopen(req)
+                        self.assertEqual(e_lock.exception.code, 429)
+                        self.assertIn("Retry-After", e_lock.exception.headers)
+
+                # Even the real PIN is blocked while locked out!
+                real_form = urllib.parse.urlencode(
+                    {"client_id": cid, "redirect_uri": redir, "state": "s1", "pin": "4321"}
+                ).encode()
+                req_real = urllib.request.Request(
+                    f"http://127.0.0.1:{port_on}/ghome/oauth/authorize",
+                    method="POST",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    data=real_form,
+                )
+                with self.assertRaises(urllib.error.HTTPError) as e_still:
+                    urllib.request.urlopen(req_real)
+                self.assertEqual(e_still.exception.code, 429)
+            finally:
+                ctx_on.stop()
+                srv_on.shutdown()
+                srv_on.server_close()
 
 
 if __name__ == "__main__":

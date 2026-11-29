@@ -87,6 +87,7 @@ NSR_ALLOWED_PEER_IDS=
 NSR_DOCKER_IMAGE=${IMAGE_NAME}
 NSR_API_HOST=${NSR_API_HOST}
 NSR_API_PORT=${NSR_API_PORT}
+NSR_GHOME_ENABLED=0
 EOF
   chmod 600 "$ENV_FILE"
   echo "Wrote $ENV_FILE"
@@ -114,9 +115,15 @@ cp -f "${SCRIPT_DIR}"/enrollment/*.py "${INSTALL_DIR}/"
 cp -f "${SCRIPT_DIR}"/owner-service/*.py "${INSTALL_DIR}/owner-service-v2/"
 chmod 755 "${INSTALL_DIR}"/*.py "${INSTALL_DIR}"/owner-service-v2/*.py
 
-echo "[3/5] Generating local secp224r1 OpenWeave PKI & service-config.weave..."
+echo "[3/5] Generating local secp224r1 OpenWeave PKI & service-config.weave (inside Docker image)..."
 if [[ ! -f "${DATA_DIR}/service-identity-v2/service-config.weave" ]]; then
-  WEAVE_TOOL=/usr/local/bin/weave python3 "${INSTALL_DIR}/owner-service-v2/create_owner_pki_v2.py" \
+  docker run --rm \
+    --entrypoint python3 \
+    -e WEAVE_TOOL=/usr/local/bin/weave \
+    -v "${INSTALL_DIR}/owner-service-v2:/scripts:ro" \
+    -v "${DATA_DIR}:${DATA_DIR}" \
+    "${IMAGE_NAME}" \
+    /scripts/create_owner_pki_v2.py \
     --directory-host "${NSR_ADVERTISE_HOST:-${NSR_DIRECTORY_IP}}" \
     --directory-port "${NSR_DIRECTORY_PORT:-11095}" \
     --subject "${NSR_SUBJECT:-nest-secure-local}"

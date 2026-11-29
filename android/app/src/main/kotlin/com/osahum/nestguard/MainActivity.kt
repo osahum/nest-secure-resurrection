@@ -342,7 +342,7 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
                         subScreen = GuardSubScreen.ADD_DETECT
                     },
                         onTriggerPanic = vm::triggerPanicAlarm,
-                        onEndPanic = { vm.endPanicAlarm() },
+                        onEndPanic = vm::requestEndPanicAlarm,
                         modifier = contentModifier,
                     )
                 }
@@ -413,7 +413,16 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
         }
     }
 
-    state.pinSheetMode?.let { targetMode ->
+    if (state.pinSheetEndPanic) {
+        PinPadModalSheet(
+            title = "End panic alarm",
+            subtitle = "Enter your passcode",
+            errorMessage = state.pinSheetError,
+            submitting = state.commandBusy,
+            onDismiss = vm::dismissPinSheet,
+            onSubmitPin = { pin -> vm.endPanicAlarm(pin) },
+        )
+    } else state.pinSheetMode?.let { targetMode ->
         val pinTitle = when (targetMode) {
             ArmMode.DISARMED -> "Turn security off"
             ArmMode.HOME_AND_GUARDING -> "Turn on Home"

@@ -254,4 +254,17 @@ class GuardModelsTest {
         assertEquals(3.19, master.batteryVoltageV!!, 0.001)
         assertEquals(0.26, master.batteryResistanceOhm!!, 0.001)
     }
+
+    @Test
+    fun `cleartext HTTP is allowed only for private LAN and loopback hosts`() {
+        assertTrue(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://192.168.1.50:8420"))
+        assertTrue(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://10.0.0.5:8420"))
+        assertTrue(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://172.16.0.10:8420"))
+        assertTrue(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://100.64.1.2:8420"))
+        assertTrue(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://localhost:8420"))
+        assertTrue(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://guard.local:8420"))
+        assertTrue(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("https://guard.example.com"))
+        assertFalse(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://guard.example.com"))
+        assertFalse(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://203.0.113.10:8420"))
+    }
 }

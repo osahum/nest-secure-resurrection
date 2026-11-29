@@ -5,11 +5,23 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Runs as root only because Detect pairing uses docker inspect + nsenter into the gateway netns.
+# Filesystem, kernel, and runtime isolation are enforced below.
 User=root
 EnvironmentFile=-/etc/nest-secure-resurrection.env
 ExecStart=/usr/bin/python3 /opt/nest-guard-enrollment/owner-service-v2/wyse_guard_api.py --host ${NSR_API_HOST} --port ${NSR_API_PORT}
 Restart=always
 RestartSec=2
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/nest-guard-controller /tmp /run
 
 [Install]
 WantedBy=multi-user.target

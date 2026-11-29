@@ -115,6 +115,18 @@ On your home Wi-Fi, the Android app can connect directly to `http://<HOME_SERVER
 
 ## Quick Start
 
+> **Where pairing happens:** First-time **Nest Guard** setup (BLE Wi-Fi + Fabric creation + server enrollment) is done once from the command line using the scripts below. After Nest Guard is online, pairing **Nest Detect** sensors and tapping **Nest Tags (NFC)** can be done directly inside the Android app.
+
+### Step 0 — First-Time BLE Wi-Fi & Fabric Setup *(Factory-Reset Nest Guard)*
+If your Nest Guard is freshly factory-reset (not on your Wi-Fi yet), run the cross-platform BLE tool on any Linux machine or Mac near Guard:
+```bash
+git clone https://github.com/osahum/nest-secure-resurrection.git
+cd nest-secure-resurrection
+pip install bleak
+python3 server/enrollment/guard_ble_provision.py
+```
+It discovers Nest Guard over BLE (`0xFEAF`), authenticates via PASE with your 6-character Entry Key, creates a local Weave Fabric if needed, joins your home Wi-Fi, and prints your exact `NSR_GUARD_NODE_ID` and `NSR_FABRIC_ID`. *(Full details in **[docs/SETUP.md](docs/SETUP.md#step-0--first-time-setup-for-a-factory-reset-nest-guard-ble-wi-fi--fabric)**.)*
+
 ### Step 1 — Download the Server & Android App
 - **Easiest:** Grab the pre-built Android APK (`NestSecureResurrection-v1.0.0.apk`) from the **[Releases](../../releases)** page, and clone this repo on your Linux home server:
   ```bash

@@ -13,9 +13,39 @@ Gather these items before running the installer:
    - Python 3.10+
    - `openssl` and `iproute2`
    - A static LAN IP reservation in your router + **2 spare static LAN IPs** outside your router's DHCP pool.
-2. **Your Nest Guard's printed 6-character Entry Key** (printed on the underside label).
-3. **Your Nest Guard connected to your home Wi-Fi** (or fresh after factory reset + Wi-Fi provisioning via BLE/Weave) and its current LAN IP address from your router's DHCP leases table.
+2. **Bluetooth (BLE)** on either your Linux home server **or** a Mac/Linux laptop nearby *(only needed once for Step 0 if your Nest Guard is factory-reset and not on your Wi-Fi yet)*.
+3. **Your Nest Guard's printed 6-character Entry Key** (printed on the underside label).
 4. **Optional:** Your **Nest Detect** sensors (with fresh CR123A 3V lithium batteries and their 6-character Entry Keys) and **Nest Tags**.
+
+---
+
+## Step 0 — First-Time Setup for a Factory-Reset Nest Guard (BLE Wi-Fi & Fabric)
+
+If your Nest Guard is **factory-reset** (pulsing blue/waiting for setup, not on your Wi-Fi yet, and has no Fabric ID), run the included cross-platform BLE provisioning tool from **any Linux machine (BlueZ) or Mac** within Bluetooth range of Nest Guard.
+
+*(Skip to Step 1 if your Nest Guard is already on your home Wi-Fi and already has a Weave Fabric ID.)*
+
+### Optional: How to Factory-Reset an Old Nest Guard
+If your Guard was previously tied to a retired Google/Nest cloud account and will not enroll cleanly, press and hold the **number `5` button** on Nest Guard's keypad until the light ring spins blue and announces factory reset (keep holding through the countdown until it resets).
+
+### Provision Wi-Fi & Create a Local Weave Fabric over BLE
+```bash
+git clone https://github.com/osahum/nest-secure-resurrection.git
+cd nest-secure-resurrection
+pip install bleak
+python3 server/enrollment/guard_ble_provision.py
+```
+
+What `guard_ble_provision.py` does automatically:
+1. Scans BLE (`0xFEAF`) to find your Nest Guard and reads its **16-hex Weave Node ID** automatically.
+2. Prompts for your printed **6-character Entry Key** (hidden input) and completes an encrypted **WoBLE + PASE** handshake.
+3. Checks whether Guard has a Fabric ID — if it's freshly reset (`0000000000000000`), automatically calls **`CreateFabric`** to generate a new local **16-hex Fabric ID**.
+4. Prompts for your home **Wi-Fi SSID and WPA2 password**, sends `AddNetworkV2` → `EnableNetwork` → `TestConnectivity`, and verifies Guard connects to your Wi-Fi.
+5. Prints your exact **`NSR_GUARD_NODE_ID`** and **`NSR_FABRIC_ID`** values ready to paste into `server/setup.sh`!
+
+Check your router's DHCP table to note the LAN IPv4 address assigned to Nest Guard (and set a DHCP reservation for it if your router supports it).
+
+*(Tip: you can also run `python3 server/enrollment/guard_ble_provision.py --scan` to just discover Guard's Node ID, or `--status` for a read-only BLE check.)*
 
 ---
 
@@ -186,5 +216,5 @@ To receive live alerts and arm/disarm while away from your home Wi-Fi, see **[RE
 
 ```bash
 cd server
-python3 -m pytest tests/test_wyse_guard_api.py -v
+python3 -m pytest tests/ -v
 ```

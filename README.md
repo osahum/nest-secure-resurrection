@@ -87,29 +87,37 @@ Here is why we could revive the security system cleanly, but hit a hard wall on 
 
 ### 1. Hardware You Need
 - **Nest Guard** (and optionally **Nest Detect** sensors and **Nest Tags**) that you own, along with each device's printed **6-character Entry Key**.
-- **An always-on Linux home server on the SAME local network (LAN) as Nest Guard.**
-  - Examples: Raspberry Pi 3/4/5, used Dell Wyse thin client (~\$20–\$40), Intel NUC / mini-PC, old laptop, or a Linux VM on Proxmox/TrueNAS/Unraid.
-  - Minimum specs: Linux (Debian/Ubuntu/Fedora), **Docker**, **Python 3.10+**, `openssl`, ~1 GB RAM, ~2 GB disk.
-  - **3 static IPv4 addresses on your LAN** assigned to the home server's network interface (1 primary + 2 secondary IPs on the same NIC, because Nest Guard connects to Directory, Gateway, and Pairing all on standard Weave port `11095`).
+- **A Linux server running Docker + Python 3.10+ (~1 GB RAM, ~2 GB disk) — pick EITHER:**
+  - **Mode A — Local Home Linux Server (Recommended for local privacy & \$0/mo):**
+    - Raspberry Pi 3/4/5, used Dell Wyse thin client (~\$20–\$40), mini-PC, old laptop, or a Linux VM on Proxmox/TrueNAS/Unraid on your home LAN.
+    - Uses **3 static LAN IPv4 addresses** on the same NIC (all on standard Weave port `11095`), keeping Weave completely off the public internet.
+  - **Mode B — Direct Cloud VPS (Zero home server hardware required!):**
+    - Any \$3–\$5/month Linux VPS with **1 public IPv4 address** (runs Directory/Gateway/Pairing on ports `11095`, `11096`, `11097` + Caddy HTTPS on port `443`).
+    - Works just like Google's original Nest cloud: once you send `service-config.weave` over BLE from a laptop at home once (`guard_ble_provision.py --register-service`), Nest Guard connects **outbound** to your VPS on its own — no Raspberry Pi or home router port-forwarding required!
 - **An Android phone** (Android 8.0 / API 26+) for the companion app.
 
-### 2. Why a Home Server Is Required (and Where a Cloud VPS Fits)
-- **Can I run the whole thing on a Cloud VPS instead of at home?**
-  - **Not directly.** Nest Guard must reach your OpenWeave Directory, Pairing, and Gateway endpoints directly over your local Wi-Fi/Ethernet LAN during enrollment and operation.
-  - **However, a cheap Cloud VPS (\$3–\$5/month) is a great optional companion** if your home ISP uses **CGNAT** (no public IPv4) or blocks inbound ports: you run the OpenWeave stack on your home Linux box and connect it to the VPS via **WireGuard** or **FRP** so your phone can reach your home server from anywhere in the world!
+### 2. Home Server vs. Direct Cloud VPS — Which Should You Pick?
 
-### 3. Making Your Home Server Reachable from Your Phone (Away from Home)
-On your home Wi-Fi, the Android app can connect directly to `http://<HOME_SERVER_IP>:8420`. To use the app **away from home** (on cellular or other Wi-Fi), pick **one** of these 4 methods (full step-by-step configs in **[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md)**):
+| | Mode A: Home Linux Server (LAN) | Mode B: Direct Cloud VPS |
+| --- | --- | --- |
+| **Home server hardware** | Pi / Wyse / mini-PC / NAS | **None** |
+| **Monthly cost** | **\$0** | ~\$3–\$5/month |
+| **Phone access away from home** | Add Tailscale, Cloudflare Tunnel, or DDNS + Reverse Proxy | **Built-in** (public IP + Caddy HTTPS) |
+| **Works if home internet drops?** | **Yes** (LAN app + Guard stay live) | App offline until ISP returns *(Guard + Detects still alarm locally)* |
+| **Network exposure** | Weave stays **LAN-only** | Weave ports `11095–11097` open publicly *(protected by mutual CASE certs + Guard node-ID allowlist)* |
+
+### 3. Remote Phone Access (If Using Mode A: Home Server)
+On your home Wi-Fi, the Android app connects directly to `http://<HOME_SERVER_IP>:8420`. To reach a **Home Server** while away from home, pick **one** of these methods (full step-by-step configs in **[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md)**):
 
 | Option | Cost | Works behind CGNAT? | Open Router Ports? | Difficulty |
 | --- | --- | --- | --- | --- |
-| **1. Tailscale (Recommended)** | Free | Yes | None | Easiest (~5 min) |
+| **1. Tailscale VPN (Recommended)** | Free | Yes | None | Easiest (~5 min) |
 | **2. Cloudflare Tunnel** | Free (+ domain) | Yes | None | Easy (~10 min) |
 | **3. DDNS + Reverse Proxy (Caddy/Traefik) + Let's Encrypt** | Free | No (needs public IP) | Port 443 | Medium |
-| **4. Cloud VPS + WireGuard / FRP Reverse Tunnel** | ~\$3–\$5/mo | Yes | None at home | Medium-Advanced |
+| **4. VPS WireGuard Reverse Tunnel** *(if keeping Weave local)* | ~\$3–\$5/mo | Yes | None at home | Medium-Advanced |
 
 > [!WARNING]
-> **Never port-forward raw HTTP port `8420` directly to the internet.** Always wrap remote access in a VPN (Tailscale/WireGuard) or HTTPS (TLS) reverse proxy.
+> **Never expose raw HTTP port `8420` directly to the public internet.** Always wrap remote access in a VPN (Tailscale/WireGuard) or HTTPS (TLS) reverse proxy.
 
 ---
 
@@ -135,22 +143,20 @@ It discovers Nest Guard over BLE (`0xFEAF`), authenticates via PASE with your 6-
   ```
 - *(Or build the Android APK yourself from `android/` using Android Studio or `./gradlew assembleDebug`.)*
 
-### Step 2 — Add 2 Secondary LAN IPs on Your Home Server
-Your home server needs 3 static LAN IPs on the same subnet as your Nest Guard (for example `192.168.1.50`, `192.168.1.51`, `192.168.1.52`). See **[docs/SETUP.md](docs/SETUP.md#step-1-assign-3-static-lan-ips-to-your-home-server)** for persistent NetworkManager / Netplan / systemd-networkd examples.
+### Step 2 — Networking Prep
+- **Mode A (Home LAN Server):** Add 2 secondary static LAN IPs on your server (e.g. `192.168.1.50`, `.51`, `.52`). See **[docs/SETUP.md](docs/SETUP.md#step-1--assign-3-static-lan-ips-mode-a-home-server-only)**.
+- **Mode B (Direct Cloud VPS):** Skip secondary IPs — just open TCP/UDP `11095–11097` and TCP `443` in your VPS firewall.
 
 ### Step 3 — Run the Server Installer
 ```bash
 sudo ./server/setup.sh
 ```
-The interactive script will:
-1. Prompt you for your 3 server LAN IPs, Nest Guard's LAN IP, Node ID, and Fabric ID (saved to `/etc/nest-secure-resurrection.env`, `chmod 600`).
-2. Build the reproducible Docker image from upstream `openweave/openweave-core` + `server/patches/`.
-3. Generate your own unique local **secp224r1 OpenWeave PKI** and `service-config.weave`.
-4. Start the 3 OpenWeave containers (`wyse-owner-directory`, `wyse-owner-pairing`, `wyse-owner-gateway`).
-5. Install and start the `nest-guard-api` systemd service on port `8420` and generate your private random API Bearer Token.
+The interactive script lets you choose **Mode 1 (Home LAN Server)** or **Mode 2 (Direct Cloud VPS)**, builds the OpenWeave Docker image, generates your local PKI & `service-config.weave`, starts the 3 OpenWeave containers, and starts `nest-guard-api` on port `8420`.
 
 ### Step 4 — Enroll Your Nest Guard & Nest Detects
-Follow **[docs/SETUP.md](docs/SETUP.md#step-4-enroll-your-nest-guard)** to run `guard_enroll.py` (entering your Guard's 6-character Entry Key at a hidden prompt) and `detect_enroll.py` for any Nest Detect sensors.
+- **Mode A (Home LAN Server):** Run `guard_enroll.py` on the home server (see **[docs/SETUP.md](docs/SETUP.md#step-4--enroll-your-nest-guard)**).
+- **Mode B (Direct Cloud VPS):** Issue a one-time pairing token on the VPS, copy `service-config.weave` + the token to a laptop near Nest Guard, and run `guard_ble_provision.py --register-service ...` over BLE once. Nest Guard will then connect outbound directly to your VPS!
+- **Nest Detects & Nest Tags:** Pair directly inside the Android app once Nest Guard is online (or via `detect_enroll.py`).
 
 ### Step 5 — Connect the Android App
 1. Install `NestSecureResurrection-v1.0.0.apk` on your Android phone.

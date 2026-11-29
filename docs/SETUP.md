@@ -49,9 +49,11 @@ Check your router's DHCP table to note the LAN IPv4 address assigned to Nest Gua
 
 ---
 
-## Step 1 — Assign 3 Static LAN IPs to Your Home Server
+## Step 1 — Assign 3 Static LAN IPs *(Mode A: Home Server Only)*
 
-Nest Guard's stock firmware speaks Weave on standard port **11095** to three separate service endpoints (**Directory**, **Gateway/Tunnel**, and **Pairing**). To avoid port collisions, assign **three static IPv4 addresses** on the same LAN subnet to your server's network interface (for example, `192.168.1.50`, `192.168.1.51`, and `192.168.1.52`, reserving all three outside your router's DHCP range).
+> **Using Mode B (Direct Cloud VPS)?** Skip Step 1! On a single-IP VPS, `setup.sh` automatically binds Directory, Gateway, and Pairing to ports `11095`, `11096`, and `11097` on your VPS's single IP — just open TCP/UDP `11095–11097` and TCP `443` in your VPS firewall and jump straight to Step 3.
+
+Nest Guard's stock firmware speaks Weave on standard port **11095** to three separate service endpoints (**Directory**, **Gateway/Tunnel**, and **Pairing**). On a local home server, assign **three static IPv4 addresses** on the same LAN subnet to your server's network interface (for example, `192.168.1.50`, `192.168.1.51`, and `192.168.1.52`, reserving all three outside your router's DHCP range).
 
 ### Example A: NetworkManager (`nmcli` — Fedora / RHEL / Ubuntu Desktop)
 ```bash
@@ -137,12 +139,33 @@ curl -s http://127.0.0.1:8420/api/v1/health
 
 ## Step 4 — Enroll Your Nest Guard
 
+### Mode A (Home LAN Server)
 Run the one-time owner enrollment script on your home server (it will prompt for your Nest Guard's 6-character Entry Key at a hidden prompt):
 
 ```bash
 sudo bash -c 'set -a; source /etc/nest-secure-resurrection.env; set +a; \
   python3 /opt/nest-guard-enrollment/guard_enroll.py'
 ```
+
+### Mode B (Direct Cloud VPS — Zero Home Server)
+Because a remote VPS cannot reach your home LAN directly during the one-time enrollment, issue a pairing token on the VPS and send it over BLE from your laptop/Mac at home:
+1. On the VPS, issue a one-time pairing token:
+   ```bash
+   sudo bash -c 'set -a; source /etc/nest-secure-resurrection.env; set +a; \
+     python3 /opt/nest-guard-enrollment/enrollment.py \
+       --database /var/lib/nest-guard-controller/owner-service-v2/accounts/accounts.sqlite \
+       issue --node "$NSR_GUARD_NODE_ID" --fabric "$NSR_FABRIC_ID" \
+       --service 18b4300100000001 --account "$NSR_ACCOUNT_ID" --out /tmp/pairing-token.txt'
+   ```
+2. Copy `/var/lib/nest-guard-controller/service-identity-v2/service-config.weave` and `/tmp/pairing-token.txt` to your laptop/Mac near Nest Guard, then run:
+   ```bash
+   python3 server/enrollment/guard_ble_provision.py \
+     --register-service \
+     --service-config service-config.weave \
+     --pairing-token pairing-token.txt \
+     --account-id my-home
+   ```
+   Nest Guard will connect outbound directly to your VPS over the internet! See **[REMOTE_ACCESS.md](REMOTE_ACCESS.md#direct-cloud-vps-zero-home-server-hardware)** for adding Caddy HTTPS on the VPS.
 
 What happens:
 1. Issues a one-time pairing token in your local SQLite `accounts.sqlite` database.

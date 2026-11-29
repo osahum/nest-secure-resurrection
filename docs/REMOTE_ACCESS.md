@@ -1,25 +1,70 @@
-# Remote Access Guide (Reaching Your Home Server from Your Phone)
+# Remote Access & Cloud VPS Guide
 
-On your home Wi-Fi, the Android app talks directly to `http://<HOME_SERVER_IP>:8420`.
-To control your alarm and receive instant alerts **while away from home** (on cellular data or other Wi-Fi), your phone needs a **secure, encrypted path** back to your home server.
+You have **two completely different ways** to make your Nest Secure Resurrection setup reachable from your Android phone anywhere in the world:
+
+1. **Run the entire server directly on a Cloud VPS** (zero home server hardware needed — Nest Guard connects outbound to your VPS over the internet, just like it originally connected to Google's cloud).
+2. **Run the server at home on your LAN** (100% private Weave traffic, works locally if ISP drops) and add a secure remote-access path for your phone away from home.
 
 > [!CAUTION]
-> **NEVER port-forward raw HTTP port `8420` directly to the public internet.**
+> **NEVER expose raw HTTP port `8420` directly to the public internet.**
 > Without TLS (HTTPS) or a VPN tunnel, your API Bearer Token and arm/disarm traffic would travel in plaintext.
 
 ---
 
-## First: Home Server vs. Cloud VPS — What Do You Need?
+## Architecture Choice: Direct Cloud VPS vs. Home Server
 
-- **You ALWAYS need a small Linux machine on your home LAN** (Raspberry Pi, Dell Wyse thin client, mini-PC, NAS VM) because Nest Guard speaks OpenWeave directly to local LAN IPs on port `11095`.
-- **A Cloud VPS (\$3–\$5/month) is optional.** You do *not* need a VPS if you use **Tailscale**, **Cloudflare Tunnel**, or **DDNS + Router Port 443**. A VPS is mainly useful if your home ISP uses **CGNAT** (no public IPv4 address) and you prefer a self-hosted tunnel over Tailscale or Cloudflare.
+### Direct Cloud VPS (Zero Home Server Hardware)
+Because `service-config.weave` tells Nest Guard which Directory host & port to connect to — and Directory tells Guard the Gateway & Pairing host & ports — you can run the entire stack directly on a single **\$3–\$5/month Linux VPS** with **1 public IPv4 address**:
 
-Choose **one** of the four options below.
+```text
+[Nest Guard on Home Wi-Fi] ──Outbound TCP 11095-11097──▶ [Cloud VPS (Docker OpenWeave + API + Caddy HTTPS)]
+                                                                                ▲
+[Android App Anywhere] ────────────────────HTTPS (443)──────────────────────────┘
+```
+
+#### Direct Cloud VPS Setup Steps
+1. On a laptop/Mac near your Nest Guard, run Step 0 (`python3 server/enrollment/guard_ble_provision.py`) to connect Guard to your home Wi-Fi and note your `NSR_GUARD_NODE_ID` and `NSR_FABRIC_ID`.
+2. On your Cloud VPS (Ubuntu/Debian/Fedora with a domain like `alarm.yourdomain.com` pointed at the VPS IP):
+   - Open firewall ports **`11095`, `11096`, `11097` (TCP & UDP)** and **`80`, `443` (TCP)**.
+   - Run `sudo ./server/setup.sh` and select **Option 2 (Direct Cloud VPS)**.
+     - This binds Directory on `0.0.0.0:11095`, Gateway on `0.0.0.0:11096`, Pairing on `0.0.0.0:11097`, pins `WYSE_ALLOWED_GUARD_NODE_ID` strictly to your Guard, and keeps the HTTP API bound to `127.0.0.1:8420`.
+3. Put **Caddy** in front of `127.0.0.1:8420` for automatic Let's Encrypt HTTPS:
+   ```caddyfile
+   alarm.yourdomain.com {
+       reverse_proxy 127.0.0.1:8420 {
+           flush_interval -1
+       }
+   }
+   ```
+4. Issue a one-time pairing token on the VPS:
+   ```bash
+   sudo bash -c 'set -a; source /etc/nest-secure-resurrection.env; set +a; \
+     python3 /opt/nest-guard-enrollment/enrollment.py \
+       --database /var/lib/nest-guard-controller/owner-service-v2/accounts/accounts.sqlite \
+       issue --node "$NSR_GUARD_NODE_ID" --fabric "$NSR_FABRIC_ID" \
+       --service 18b4300100000001 --account "$NSR_ACCOUNT_ID" --out /tmp/pairing-token.txt'
+   ```
+5. Copy `/var/lib/nest-guard-controller/service-identity-v2/service-config.weave` and `/tmp/pairing-token.txt` to your laptop near Nest Guard, and run **one-time BLE enrollment**:
+   ```bash
+   python3 server/enrollment/guard_ble_provision.py \
+     --register-service \
+     --service-config service-config.weave \
+     --pairing-token pairing-token.txt \
+     --account-id my-home
+   ```
+6. Nest Guard immediately connects outbound to your VPS! Pair any Nest Detects directly from the Android app (`detect_enroll.py` runs over Guard's Weave Tunnel automatically).
+
+**Trade-offs of Direct Cloud VPS:**
+- **Pros:** Zero home server box, no home router port-forwarding, works behind CGNAT, instant public HTTPS for your phone.
+- **Cons:** Costs ~\$3–\$5/month; Weave ports `11095–11097` are reachable on the public internet (protected by mutual CASE certs + `WYSE_ALLOWED_GUARD_NODE_ID`); app loses contact if your home ISP goes down (though Guard & Detects still sound the physical siren locally over Thread).
 
 ---
 
-## Option 1: Tailscale VPN (Recommended — Easiest & Safest)
+## Reaching a Local Home Server Away from Home (Mode A)
 
+If you prefer running the server **at home on your LAN** (zero Weave ports exposed to the internet, \$0/mo, stays live on LAN even if your ISP drops), pick **one** of these four ways to connect your Android phone remotely:
+
+### Option 1: Tailscale VPN (Recommended — Easiest & Safest)
 **Best for:** Almost everyone. Zero open router ports, works behind CGNAT, end-to-end WireGuard encryption, free for personal use.
 
 1. Create a free account at [tailscale.com](https://tailscale.com).
@@ -29,90 +74,54 @@ Choose **one** of the four options below.
    sudo tailscale up
    tailscale ip -4   # prints a 100.x.y.z address
    ```
-3. Install the **Tailscale** app from Google Play on your **Android phone** and sign in to the same account.
-4. In the **Nest Secure Resurrection** Android app → **Settings → Home Hub connection**:
-   - **Server address:** `http://100.x.y.z:8420` (your home server's Tailscale IP)
+3. Install the **Tailscale** app on your **Android phone** and sign in to the same account.
+4. In the Android app → **Settings → Home Hub connection**:
+   - **Server address:** `http://100.x.y.z:8420`
    - **Access key:** your API Bearer Token.
-
-**Pros:** Nothing exposed to the public internet at all; takes 5 minutes; works everywhere.
-**Cons:** Tailscale must stay enabled on your phone when away from home.
 
 ---
 
-## Option 2: Cloudflare Tunnel (Zero Open Ports + Automatic HTTPS)
-
+### Option 2: Cloudflare Tunnel (Zero Open Ports + Automatic HTTPS)
 **Best for:** Always-on public HTTPS URL without running a VPN on your phone, even behind CGNAT.
 
-**Requirements:** A domain name (~$5–$10/year) using Cloudflare's free DNS plan.
-
 1. Log in to **Cloudflare Zero Trust → Networks → Tunnels → Create a tunnel** (`cloudflared`).
-2. Install `cloudflared` on your home Linux server using the one-line command Cloudflare displays.
-3. Add a **Public Hostname** route in the Cloudflare dashboard:
-   - **Subdomain / Domain:** `alarm.yourdomain.com`
-   - **Service Type:** `HTTP`
-   - **URL:** `127.0.0.1:8420`
-4. In the Android app → **Settings → Home Hub connection**:
-   - **Server address:** `https://alarm.yourdomain.com`
-   - **Access key:** your API Bearer Token.
-
-**Note on SSE (Live Events):** Cloudflare Tunnels support Server-Sent Events (`/api/v1/events`). Keep your API Bearer Token long and private (the default generated token is 256-bit random hex).
+2. Install `cloudflared` on your home Linux server using the command Cloudflare displays.
+3. Add a **Public Hostname** route:
+   - **Domain:** `alarm.yourdomain.com`
+   - **Service:** `HTTP` → `127.0.0.1:8420`
+4. Enter `https://alarm.yourdomain.com` + your API Bearer Token in the Android app.
 
 ---
 
-## Option 3: DDNS + Reverse Proxy (Caddy / Traefik / Nginx) + Let's Encrypt
+### Option 3: DDNS + Reverse Proxy (Caddy / Traefik / Nginx) + Let's Encrypt
+**Best for:** Home ISPs that give you a public IPv4 address (not CGNAT) and allow forwarding TCP port `443`.
 
-**Best for:** Home internet connections with a **public IPv4 address** (not behind CGNAT) where you can forward TCP port `443` on your router.
-
-1. Set up a free Dynamic DNS hostname (e.g., DuckDNS, No-IP, or Cloudflare DDNS) pointing to your home public IP.
-2. Forward **TCP port `80` and `443`** on your router to your home Linux server.
-3. Run **Caddy** (automatic Let's Encrypt HTTPS certificates) with this `Caddyfile`:
+1. Point a Dynamic DNS hostname (DuckDNS, No-IP, or Cloudflare DDNS) to your home public IP.
+2. Forward **TCP ports `80` and `443`** on your router to your home Linux server.
+3. Run **Caddy**:
    ```caddyfile
    alarm.yourdomain.com {
        reverse_proxy 127.0.0.1:8420 {
-           # Critical for live SSE event streaming: disable response buffering
            flush_interval -1
        }
    }
    ```
-   *(If using **Nginx**, set `proxy_buffering off; proxy_cache off; proxy_read_timeout 3600s;` on the `/api/v1/events` location. If using **Traefik**, streaming works out of the box.)*
-4. Set `NSR_API_HOST=127.0.0.1` in `/etc/nest-secure-resurrection.env` and restart `nest-guard-api.service` so port `8420` is only reachable via HTTPS through the reverse proxy.
-5. In the Android app, enter `https://alarm.yourdomain.com` and your API Bearer Token.
+   *(For Nginx, set `proxy_buffering off; proxy_cache off; proxy_read_timeout 3600s;` on `/api/v1/events`.)*
+4. Set `NSR_API_HOST=127.0.0.1` in `/etc/nest-secure-resurrection.env` and restart `nest-guard-api.service`.
 
 ---
 
-## Option 4: Cloud VPS + WireGuard / FRP Reverse Tunnel
+### Option 4: VPS as a WireGuard Reverse Proxy (Keep Weave Local, Relay HTTPS Only)
+**Best for:** Users behind **CGNAT** who want Weave to stay 100% LAN-only on a home server while using a small VPS solely to relay HTTPS to the phone.
 
-**Best for:** Users behind **CGNAT** who want a public HTTPS endpoint without relying on Tailscale or Cloudflare.
-
-### Architecture
-```text
-[Android App] ──HTTPS (443)──▶ [Cloud VPS (Caddy + WireGuard)]
-                                        │
-                              WireGuard Tunnel (10.8.0.x)
-                                        ▼
-                       [Home Linux Server (port 8420)]
-```
-
-### Summary of Steps
-1. Rent a minimal Linux VPS (1 vCPU / 512 MB–1 GB RAM, ~\$3–\$5/month) with a public IPv4 address and point a domain (`alarm.yourdomain.com`) to the VPS IP.
-2. Create a point-to-point **WireGuard** tunnel between the VPS (`10.8.0.1`) and your home server (`10.8.0.2`), with `PersistentKeepalive = 25` on the home server so it punches out through CGNAT.
-3. On your home server, bind `nest-guard-api` to the WireGuard IP (`NSR_API_HOST=10.8.0.2` or `0.0.0.0` firewalled to LAN + `wg0`).
-4. On the VPS, run **Caddy** with automatic HTTPS:
-   ```caddyfile
-   alarm.yourdomain.com {
-       reverse_proxy 10.8.0.2:8420 {
-           flush_interval -1
-       }
-   }
-   ```
-5. In the Android app, enter `https://alarm.yourdomain.com` and your API Bearer Token.
+1. Connect your home server (`10.8.0.2`) and VPS (`10.8.0.1`) with WireGuard (`PersistentKeepalive = 25` on the home side).
+2. Run **Caddy** on the VPS forwarding `https://alarm.yourdomain.com` → `10.8.0.2:8420` (with `flush_interval -1`).
 
 ---
 
-## Security Checklist for Remote Access
+## Security Checklist
 
-- [ ] **TLS or VPN only:** Never expose unencrypted HTTP `8420` to the internet.
-- [ ] **Keep `api-token` secret:** Treat `/var/lib/nest-guard-controller/owner-service-v2/accounts/api-token` like a master house key.
-- [ ] **Keep Weave port `11095` LAN-only:** Never port-forward `11095` from your router; only your Nest Guard on your home LAN needs it.
-- [ ] **Consider CrowdSec / Fail2Ban** if exposing an HTTPS reverse proxy on port `443`.
-- [ ] **Enable Background Monitoring** in the Android app so the SSE connection stays alive for alarm/pre-alarm alerts.
+- [ ] **TLS or VPN only:** Never expose unencrypted HTTP `8420` to the public internet.
+- [ ] **Keep `api-token` private:** Treat `/var/lib/nest-guard-controller/owner-service-v2/accounts/api-token` like a master house key.
+- [ ] **Home Server mode:** Keep Weave port `11095` LAN-only (never port-forward `11095` from your home router).
+- [ ] **Direct VPS mode:** Ensure `NSR_GUARD_NODE_ID` is set in `/etc/nest-secure-resurrection.env` so `WYSE_ALLOWED_GUARD_NODE_ID` restricts Weave access strictly to your Guard.

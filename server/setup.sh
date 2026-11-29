@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Nest Secure Resurrection — Automated Linux Home Server Setup
-# Run as root (sudo ./setup.sh) on a Linux x86_64/arm64 server on the same LAN as Nest Guard.
+# Nest Secure Resurrection — Automated Linux Server Setup
+# Works on EITHER a local Home LAN Linux server OR a single-IP Cloud VPS!
+# Run as root: sudo ./setup.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,30 +23,61 @@ for cmd in docker python3 openssl; do
 done
 
 echo "============================================================"
-echo " Nest Secure Resurrection — Home Server Installer"
+echo " Nest Secure Resurrection — Server Installer"
 echo " NO WARRANTY / NO SUPPORT — USE AT YOUR OWN RISK"
 echo "============================================================"
 echo
 
+DEPLOY_MODE="lan"
 if [[ ! -f "$ENV_FILE" ]]; then
-  echo "No $ENV_FILE found. Let's create one interactively."
-  read -r -p "Home server primary LAN IP (Directory IP, e.g. 192.168.1.50): " NSR_DIRECTORY_IP
-  read -r -p "Secondary LAN IP #1 on this server (Gateway IP, e.g. 192.168.1.51): " NSR_GATEWAY_IP
-  read -r -p "Secondary LAN IP #2 on this server (Pairing IP, e.g. 192.168.1.52): " NSR_PAIRING_IP
-  read -r -p "Nest Guard LAN IP (from your router, e.g. 192.168.1.100): " NSR_GUARD_IP
-  read -r -p "Nest Guard 16-hex Node ID (e.g. 18b4300000xxxxxx): " NSR_GUARD_NODE_ID
-  read -r -p "Nest Guard 16-hex Fabric ID (from guard_status.py): " NSR_FABRIC_ID
+  echo "Choose deployment mode:"
+  echo "  1) Local Home Server (3 static LAN IPs on port 11095) [Recommended for local privacy]"
+  echo "  2) Direct Cloud VPS (1 public IP/domain on ports 11095/11096/11097 — zero home server)"
+  read -r -p "Selection [1]: " mode_choice
+  mode_choice="${mode_choice:-1}"
+
+  if [[ "$mode_choice" == "2" ]]; then
+    DEPLOY_MODE="vps"
+    read -r -p "VPS public IPv4 or domain name (e.g. 203.0.113.10 or guard.example.com): " NSR_ADVERTISE_HOST
+    NSR_DIRECTORY_IP="0.0.0.0"
+    NSR_GATEWAY_IP="0.0.0.0"
+    NSR_PAIRING_IP="0.0.0.0"
+    NSR_DIRECTORY_PORT="11095"
+    NSR_GATEWAY_PORT="11096"
+    NSR_PAIRING_PORT="11097"
+    NSR_GUARD_IP=""
+    NSR_API_HOST="127.0.0.1"
+    NSR_API_PORT="8420"
+  else
+    DEPLOY_MODE="lan"
+    read -r -p "Home server primary LAN IP (Directory IP, e.g. 192.168.1.50): " NSR_DIRECTORY_IP
+    read -r -p "Secondary LAN IP #1 on this server (Gateway IP, e.g. 192.168.1.51): " NSR_GATEWAY_IP
+    read -r -p "Secondary LAN IP #2 on this server (Pairing IP, e.g. 192.168.1.52): " NSR_PAIRING_IP
+    read -r -p "Nest Guard LAN IP (from your router, e.g. 192.168.1.100): " NSR_GUARD_IP
+    NSR_ADVERTISE_HOST="${NSR_DIRECTORY_IP}"
+    NSR_DIRECTORY_PORT="11095"
+    NSR_GATEWAY_PORT="11095"
+    NSR_PAIRING_PORT="11095"
+    read -r -p "API bind host [0.0.0.0]: " NSR_API_HOST
+    NSR_API_HOST="${NSR_API_HOST:-0.0.0.0}"
+    read -r -p "API bind port [8420]: " NSR_API_PORT
+    NSR_API_PORT="${NSR_API_PORT:-8420}"
+  fi
+
+  read -r -p "Nest Guard 16-hex Node ID (from guard_ble_provision.py): " NSR_GUARD_NODE_ID
+  read -r -p "Nest Guard 16-hex Fabric ID (from guard_ble_provision.py): " NSR_FABRIC_ID
   read -r -p "Account label [my-home]: " NSR_ACCOUNT_ID
   NSR_ACCOUNT_ID="${NSR_ACCOUNT_ID:-my-home}"
-  read -r -p "API bind host [0.0.0.0]: " NSR_API_HOST
-  NSR_API_HOST="${NSR_API_HOST:-0.0.0.0}"
-  read -r -p "API bind port [8420]: " NSR_API_PORT
-  NSR_API_PORT="${NSR_API_PORT:-8420}"
 
   cat > "$ENV_FILE" <<EOF
+NSR_DEPLOY_MODE=${DEPLOY_MODE}
 NSR_DIRECTORY_IP=${NSR_DIRECTORY_IP}
 NSR_GATEWAY_IP=${NSR_GATEWAY_IP}
 NSR_PAIRING_IP=${NSR_PAIRING_IP}
+NSR_ADVERTISE_HOST=${NSR_ADVERTISE_HOST}
+NSR_DIRECTORY_PORT=${NSR_DIRECTORY_PORT}
+NSR_GATEWAY_PORT=${NSR_GATEWAY_PORT}
+NSR_PAIRING_PORT=${NSR_PAIRING_PORT}
 NSR_GUARD_IP=${NSR_GUARD_IP}
 NSR_GUARD_NODE_ID=${NSR_GUARD_NODE_ID}
 NSR_FABRIC_ID=${NSR_FABRIC_ID}
@@ -85,7 +117,8 @@ chmod 755 "${INSTALL_DIR}"/*.py "${INSTALL_DIR}"/owner-service-v2/*.py
 echo "[3/5] Generating local secp224r1 OpenWeave PKI & service-config.weave..."
 if [[ ! -f "${DATA_DIR}/service-identity-v2/service-config.weave" ]]; then
   WEAVE_TOOL=/usr/local/bin/weave python3 "${INSTALL_DIR}/owner-service-v2/create_owner_pki_v2.py" \
-    --directory-host "${NSR_DIRECTORY_IP}" \
+    --directory-host "${NSR_ADVERTISE_HOST:-${NSR_DIRECTORY_IP}}" \
+    --directory-port "${NSR_DIRECTORY_PORT:-11095}" \
     --subject "${NSR_SUBJECT:-nest-secure-local}"
 else
   echo "  Existing PKI detected at ${DATA_DIR}/service-identity-v2 — preserving."
@@ -105,13 +138,25 @@ systemctl is-active --quiet nest-guard-api.service
 echo
 echo "============================================================"
 echo " Installation complete!"
-echo " API listening on: http://${NSR_DIRECTORY_IP}:${NSR_API_PORT}"
+echo " API listening on: http://${NSR_API_HOST}:${NSR_API_PORT}"
 echo " API Bearer Token file (keep private!):"
 echo "   ${DATA_DIR}/owner-service-v2/accounts/api-token"
 echo
-echo " Next steps:"
-echo "   1. Enroll your Nest Guard (prompts for 6-char Entry Key):"
-echo "      sudo bash -c 'set -a; source ${ENV_FILE}; set +a; python3 ${INSTALL_DIR}/guard_enroll.py'"
-echo "   2. Retrieve your API Bearer Token for the Android app:"
-echo "      sudo cat ${DATA_DIR}/owner-service-v2/accounts/api-token"
+if [[ "${NSR_DEPLOY_MODE:-lan}" == "vps" ]]; then
+  echo " Next steps (Direct Cloud VPS mode):"
+  echo "   1. Open firewall ports 11095, 11096, 11097 (TCP & UDP) + 443 (TCP for HTTPS reverse proxy)."
+  echo "   2. Issue a one-time pairing token on this VPS:"
+  echo "      sudo python3 ${INSTALL_DIR}/enrollment.py --database ${DATA_DIR}/owner-service-v2/accounts/accounts.sqlite issue \\"
+  echo "        --node ${NSR_GUARD_NODE_ID} --fabric ${NSR_FABRIC_ID} --service 18b4300100000001 --account ${NSR_ACCOUNT_ID} --out /tmp/pairing-token.txt"
+  echo "   3. Copy /var/lib/nest-guard-controller/service-identity-v2/service-config.weave and /tmp/pairing-token.txt"
+  echo "      to a laptop/Mac near your Nest Guard, then run:"
+  echo "      python3 server/enrollment/guard_ble_provision.py --register-service --service-config service-config.weave --pairing-token /tmp/pairing-token.txt --account-id ${NSR_ACCOUNT_ID}"
+  echo "   4. Put Caddy/Nginx HTTPS in front of 127.0.0.1:${NSR_API_PORT} and connect the Android app."
+else
+  echo " Next steps (Home LAN Server mode):"
+  echo "   1. Enroll your Nest Guard (prompts for 6-char Entry Key):"
+  echo "      sudo bash -c 'set -a; source ${ENV_FILE}; set +a; python3 ${INSTALL_DIR}/guard_enroll.py'"
+  echo "   2. Retrieve your API Bearer Token for the Android app:"
+  echo "      sudo cat ${DATA_DIR}/owner-service-v2/accounts/api-token"
+fi
 echo "============================================================"

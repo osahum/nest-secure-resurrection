@@ -74,6 +74,18 @@ class GuardBleProvisionTests(unittest.TestCase):
         ident = bytes.fromhex("d500000e000100") + bytes([0x27, 11]) + struct.pack("<Q", 0x0011223344556677) + bytes([0x18])
         self.assertEqual(ble.parse_identify_fabric_id(ident), 0x0011223344556677)
 
+    def test_build_register_service_pair_account(self) -> None:
+        sc = b"\xd5\x00\x01\x02"
+        payload = ble.build_register_service_pair_account(0x18B4300100000001, b"my-home", sc, b"tok-123456")
+        acct_len, sc_len, tok_len, init_len, svc_id = struct.unpack_from("<HHHHQ", payload, 0)
+        self.assertEqual((acct_len, sc_len, tok_len, init_len), (7, 4, 10, 0))
+        self.assertEqual(svc_id, 0x18B4300100000001)
+        self.assertEqual(payload[16:], b"my-home" + sc + b"tok-123456")
+        with self.assertRaises(ValueError):
+            ble.build_register_service_pair_account(0x18B4300100000001, b"DUMMY-ACCOUNT-ID", sc, b"tok-123456")
+        with self.assertRaises(ValueError):
+            ble.build_register_service_pair_account(0x18B4300100000001, b"my-home", b"not-tlv", b"tok-123456")
+
 
 if __name__ == "__main__":
     unittest.main()

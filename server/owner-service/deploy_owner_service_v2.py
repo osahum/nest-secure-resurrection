@@ -17,11 +17,22 @@ BINARY_PATH = Path(os.environ.get("NSR_OWNER_BINARY", "/opt/nest-guard-enrollmen
 ENROLLMENT_PY = Path(os.environ.get("NSR_ENROLLMENT_PY", "/opt/nest-guard-enrollment/enrollment.py"))
 IMAGE = os.environ.get("NSR_DOCKER_IMAGE", "nest-secure-resurrection:latest")
 FABRIC_ID = os.environ.get("NSR_FABRIC_ID", "").strip().lower()
+GUARD_NODE_ID = os.environ.get("NSR_GUARD_NODE_ID", "").strip().lower()
 DIRECTORY_IP = os.environ.get("NSR_DIRECTORY_IP", "").strip()
-GATEWAY_IP = os.environ.get("NSR_GATEWAY_IP", "").strip()
-PAIRING_IP = os.environ.get("NSR_PAIRING_IP", "").strip()
+GATEWAY_IP = os.environ.get("NSR_GATEWAY_IP", "").strip() or DIRECTORY_IP
+PAIRING_IP = os.environ.get("NSR_PAIRING_IP", "").strip() or DIRECTORY_IP
+ADVERTISE_HOST = os.environ.get("NSR_ADVERTISE_HOST", "").strip() or DIRECTORY_IP
+ADVERTISE_GATEWAY_HOST = os.environ.get("NSR_ADVERTISE_GATEWAY_HOST", "").strip() or (
+    ADVERTISE_HOST if GATEWAY_IP in ("0.0.0.0", DIRECTORY_IP) else GATEWAY_IP
+)
+ADVERTISE_PAIRING_HOST = os.environ.get("NSR_ADVERTISE_PAIRING_HOST", "").strip() or (
+    ADVERTISE_HOST if PAIRING_IP in ("0.0.0.0", DIRECTORY_IP) else PAIRING_IP
+)
 ALLOWED_PEER_IDS = os.environ.get("NSR_ALLOWED_PEER_IDS", "").strip()
 WEAVE_PORT = int(os.environ.get("NSR_WEAVE_PORT", "11095"))
+DIRECTORY_PORT = int(os.environ.get("NSR_DIRECTORY_PORT", str(WEAVE_PORT)))
+GATEWAY_PORT = int(os.environ.get("NSR_GATEWAY_PORT", str(WEAVE_PORT)))
+PAIRING_PORT = int(os.environ.get("NSR_PAIRING_PORT", str(WEAVE_PORT)))
 
 
 def ula_prefix_for_fabric(fabric_id: str) -> str:
@@ -151,21 +162,29 @@ def start_v2_containers(accounts_dir: Path) -> None:
             + ", ".join(missing)
             + ". Set them in /etc/nest-secure-resurrection.env or run server/setup.sh."
         )
+    binds = {(DIRECTORY_IP, DIRECTORY_PORT), (GATEWAY_IP, GATEWAY_PORT), (PAIRING_IP, PAIRING_PORT)}
+    if len(binds) < 3:
+        raise RuntimeError(
+            "Directory, Gateway, and Pairing must have distinct (IP, port) bindings. "
+            "Use either 3 IPs on port 11095 (LAN mode) or 1 IP on 3 ports e.g. 11095/11096/11097 (VPS mode)."
+        )
     peer_env = ["-e", f"WYSE_ALLOWED_PEER_IDS={ALLOWED_PEER_IDS}"] if ALLOWED_PEER_IDS else []
+    guard_env = ["-e", f"WYSE_ALLOWED_GUARD_NODE_ID={GUARD_NODE_ID}"] if GUARD_NODE_ID else []
     specs = [
         {
             "name": "wyse-owner-directory",
             "role": "directory",
             "host": DIRECTORY_IP,
-            "port": WEAVE_PORT,
+            "port": DIRECTORY_PORT,
             "node_id": ENDPOINTS["directory"],
             "extra_docker": ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"],
             "extra_env": [
-                "-e", f"WYSE_ADVERTISE_HOST={DIRECTORY_IP}",
-                "-e", f"WYSE_GATEWAY_HOST={GATEWAY_IP}",
-                "-e", f"WYSE_GATEWAY_PORT={WEAVE_PORT}",
-                "-e", f"WYSE_PAIRING_HOST={PAIRING_IP}",
-                "-e", f"WYSE_PAIRING_PORT={WEAVE_PORT}",
+                "-e", f"WYSE_ADVERTISE_HOST={ADVERTISE_HOST}",
+                "-e", f"WYSE_GATEWAY_HOST={ADVERTISE_GATEWAY_HOST}",
+                "-e", f"WYSE_GATEWAY_PORT={GATEWAY_PORT}",
+                "-e", f"WYSE_PAIRING_HOST={ADVERTISE_PAIRING_HOST}",
+                "-e", f"WYSE_PAIRING_PORT={PAIRING_PORT}",
+                *guard_env,
                 *peer_env,
             ],
             "extra_args": [],
@@ -175,11 +194,12 @@ def start_v2_containers(accounts_dir: Path) -> None:
             "name": "wyse-owner-pairing",
             "role": "pairing",
             "host": PAIRING_IP,
-            "port": WEAVE_PORT,
+            "port": PAIRING_PORT,
             "node_id": ENDPOINTS["pairing"],
             "extra_docker": ["--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"],
             "extra_env": [
                 "-e", "GUARD_ENROLLMENT_DB=/accounts/accounts.sqlite",
+                *guard_env,
                 *peer_env,
             ],
             "extra_args": [],
@@ -189,7 +209,7 @@ def start_v2_containers(accounts_dir: Path) -> None:
             "name": "wyse-owner-gateway",
             "role": "gateway",
             "host": GATEWAY_IP,
-            "port": WEAVE_PORT,
+            "port": GATEWAY_PORT,
             "node_id": ENDPOINTS["tunnel"],
             "extra_docker": [
                 "--cap-drop", "ALL",
@@ -204,6 +224,7 @@ def start_v2_containers(accounts_dir: Path) -> None:
                 "-e", "GUARD_ENROLLMENT_DB=/accounts/accounts.sqlite",
                 "-e", "WYSE_WDM_STATE_PATH=/state/guard-wdm-state.json",
                 "-e", "WYSE_GUARD_SETTINGS_PATH=/accounts/guard-settings.json",
+                *guard_env,
                 *peer_env,
             ],
             "extra_args": [],
@@ -250,7 +271,8 @@ def start_v2_containers(accounts_dir: Path) -> None:
         while time.monotonic() < deadline:
             logs = docker("logs", spec["name"])
             if marker in logs and (spec["role"] == "directory" or "production device certificate required" in logs):
-                with socket.create_connection((spec["host"], spec["port"]), 2.0):
+                probe_host = "127.0.0.1" if spec["host"] == "0.0.0.0" else spec["host"]
+                with socket.create_connection((probe_host, spec["port"]), 2.0):
                     pass
                 break
             time.sleep(0.25)

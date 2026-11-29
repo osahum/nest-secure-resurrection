@@ -126,6 +126,26 @@ def build_wifi_network_info(ssid: str, password: str) -> bytes:
     return bytes(writer.encoding)
 
 
+def build_register_service_pair_account(
+    service_id: int,
+    account_id: bytes,
+    service_config: bytes,
+    pairing_token: bytes,
+    pairing_init: bytes = b"",
+) -> bytes:
+    """Encode OpenWeave ServiceProvisioning RegisterServicePairAccount (profile 0x0F, msg 1)."""
+    if not 0 < service_id < (1 << 64):
+        raise ValueError("Expected a nonzero 64-bit service ID")
+    fields = (account_id, service_config, pairing_token, pairing_init)
+    if not all(fields[:3]) or any(len(v) > 0xFFFF for v in fields):
+        raise ValueError("Incomplete or oversized service registration fields")
+    if account_id == b"DUMMY-ACCOUNT-ID" or pairing_token == b"dummy-pairing-token":
+        raise ValueError("Refusing to enroll with OpenWeave demo placeholder credentials")
+    if not service_config.startswith(b"\xd5"):
+        raise ValueError("service-config must be raw Weave TLV (starting with 0xd5)")
+    return struct.pack("<HHHHQ", *(len(f) for f in fields), service_id) + b"".join(fields)
+
+
 def parse_add_network_complete(raw: bytes) -> int:
     if len(raw) != 4:
         raise ExchangeError(f"AddNetworkComplete must be 4 bytes (got {len(raw)})")
@@ -620,7 +640,7 @@ _EXPECTED_RESPONSES = {
 async def execute_request(transport: BleakWoBleTransport, session: WeaveSession, req: Request) -> dict[str, Any]:
     eid = session.next_eid()
     await transport.send_frame(session.encode_encrypted(req.profile, req.message_type, req.payload, eid=eid))
-    timeout = 45.0 if req.name == "TestConnectivity" else 15.0
+    timeout = 60.0 if req.name == "RegisterServicePairAccount" else (45.0 if req.name == "TestConnectivity" else 15.0)
     decoded = session.decode_authenticated(await transport.wait_rx(timeout), eid)
     if decoded["prof"] == 0 and decoded["mtype"] == 1:
         if len(decoded["body"]) < 6:
@@ -685,7 +705,7 @@ async def run_flow(args: argparse.Namespace) -> int:
             fabric_id = parse_identify_fabric_id(ident2["body"])
             print(f"Created Fabric ID : {fabric_id:016x}")
 
-        if not args.skip_wifi:
+        if not args.skip_wifi and not args.register_service:
             ssid = args.ssid or input("Home Wi-Fi SSID (2.4 GHz or 5 GHz WPA2): ").strip()
             wifi_pass = getpass.getpass("Home Wi-Fi password: ")
             print(f"Provisioning Wi-Fi '{ssid}'...")
@@ -699,12 +719,25 @@ async def run_flow(args: argparse.Namespace) -> int:
             await execute_request(transport, session, Request("TestConnectivity", 0x00000003, 9, net_id_le))
             print("Wi-Fi connected successfully!")
 
+        if args.register_service:
+            if not args.service_config or not args.pairing_token:
+                raise ProvisionError("--register-service requires --service-config and --pairing-token")
+            sc_bytes = Path(args.service_config).read_bytes()
+            tok_path = Path(args.pairing_token)
+            tok_bytes = tok_path.read_text(encoding="utf-8").strip().encode("utf-8") if tok_path.exists() else args.pairing_token.strip().encode("utf-8")
+            svc_id = int(args.service_id, 16)
+            acct_bytes = args.account_id.strip().encode("utf-8")
+            payload = build_register_service_pair_account(svc_id, acct_bytes, sc_bytes, tok_bytes)
+            print("Sending RegisterServicePairAccount over BLE (waiting up to 60s for Guard to contact your server)...")
+            await execute_request(transport, session, Request("RegisterServicePairAccount", 0x0000000F, 1, payload))
+            print("Service registration succeeded! Nest Guard will now connect outbound to your server.")
+
     print("\n============================================================")
-    print(" First-time Nest Guard BLE provisioning complete!")
+    print(" Nest Guard BLE provisioning complete!")
     print(f"   NSR_GUARD_NODE_ID={peer_node:016x}")
     print(f"   NSR_FABRIC_ID={fabric_id:016x}")
-    print(" Next: find your Nest Guard's LAN IP in your router DHCP table,")
-    print(" then run `sudo ./server/setup.sh` and `guard_enroll.py`.")
+    if not args.register_service:
+        print(" Next: run `sudo ./server/setup.sh` on your Home Server or Cloud VPS.")
     print("============================================================")
     return 0
 
@@ -714,6 +747,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--scan", action="store_true", help="Only scan BLE and print discovered Nest Guard(s)")
     p.add_argument("--status", action="store_true", help="Read-only PASE check (prints Fabric ID & saved networks)")
     p.add_argument("--skip-wifi", action="store_true", help="Only create Fabric (skip Wi-Fi provisioning)")
+    p.add_argument("--register-service", action="store_true", help="Enroll Guard to a local or remote VPS server over BLE (RegisterServicePairAccount)")
+    p.add_argument("--service-config", help="Path to service-config.weave generated by your server")
+    p.add_argument("--pairing-token", help="Path to one-time pairing token file (or token string) issued by enrollment.py")
+    p.add_argument("--account-id", default="my-home", help="Account label matching enrollment.py (default: my-home)")
+    p.add_argument("--service-id", default="18b4300100000001", help="64-bit hex Weave Service ID (default: 18b4300100000001)")
     p.add_argument("--address", help="BLE peripheral address/UUID (auto-scanned if omitted)")
     p.add_argument("--node-id", help="16-hex Nest Guard Node ID (auto-read from 0xFEAF if omitted)")
     p.add_argument("--ssid", help="Wi-Fi SSID (prompted interactively if omitted)")

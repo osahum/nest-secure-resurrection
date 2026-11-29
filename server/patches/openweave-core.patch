@@ -1,0 +1,600 @@
+diff --git a/src/device-manager/WeaveDeviceManager.cpp b/src/device-manager/WeaveDeviceManager.cpp
+index 40bae70d..1107d98b 100644
+--- a/src/device-manager/WeaveDeviceManager.cpp
++++ b/src/device-manager/WeaveDeviceManager.cpp
+@@ -266,9 +266,19 @@ WEAVE_ERROR WeaveDeviceManager::ConnectDevice(uint64_t deviceId, IPAddress devic
+ 
+ WEAVE_ERROR WeaveDeviceManager::ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const char *pairingCode,
+         void* appReqState, CompleteFunct onComplete, ErrorFunct onError)
++{
++    return ConnectDevice(deviceId, deviceAddr, pairingCode, appReqState, onComplete, onError, false);
++}
++
++WEAVE_ERROR WeaveDeviceManager::ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const char *pairingCode,
++        void* appReqState, CompleteFunct onComplete, ErrorFunct onError, bool direct)
+ {
+     WEAVE_ERROR err = WEAVE_NO_ERROR;
+ 
++    if (direct && (!pairingCode || !*pairingCode || deviceId == kNodeIdNotSpecified ||
++                   deviceId == kAnyNodeId || deviceAddr == IPAddress::Any || deviceAddr.IsMulticast()))
++        return WEAVE_ERROR_INVALID_ARGUMENT;
++
+     if ((mOpState != kOpState_Idle && mOpState != kOpState_RestartRemotePassiveRendezvous) ||
+             mConState != kConnectionState_NotConnected)
+         return WEAVE_ERROR_INCORRECT_STATE;
+@@ -289,7 +299,7 @@ WEAVE_ERROR WeaveDeviceManager::ConnectDevice(uint64_t deviceId, IPAddress devic
+     mConMonitorEnabled = false;
+ 
+     mOpState = kOpState_ConnectDevice;
+-    err = InitiateConnection();
++    err = direct ? StartConnectDevice(deviceId, deviceAddr) : InitiateConnection();
+ 
+ exit:
+     if (err != WEAVE_NO_ERROR)
+diff --git a/src/device-manager/WeaveDeviceManager.h b/src/device-manager/WeaveDeviceManager.h
+index 95d97e48..a934ddac 100644
+--- a/src/device-manager/WeaveDeviceManager.h
++++ b/src/device-manager/WeaveDeviceManager.h
+@@ -123,6 +123,8 @@ public:
+             void *appReqState, CompleteFunct onComplete, ErrorFunct onError);
+     WEAVE_ERROR ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const char *pairingCode,
+             void *appReqState, CompleteFunct onComplete, ErrorFunct onError);
++    WEAVE_ERROR ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const char *pairingCode,
++            void *appReqState, CompleteFunct onComplete, ErrorFunct onError, bool direct);
+     WEAVE_ERROR ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const uint8_t *accessToken, uint32_t accessTokenLen,
+             void *appReqState, CompleteFunct onComplete, ErrorFunct onError);
+     WEAVE_ERROR RendezvousDevice(const IdentifyDeviceCriteria &deviceCriteria,
+diff --git a/src/device-manager/python/WeaveDeviceManager-ScriptBinding.cpp b/src/device-manager/python/WeaveDeviceManager-ScriptBinding.cpp
+index 4db957f5..a5d39dd2 100644
+--- a/src/device-manager/python/WeaveDeviceManager-ScriptBinding.cpp
++++ b/src/device-manager/python/WeaveDeviceManager-ScriptBinding.cpp
+@@ -169,6 +169,8 @@ extern "C" {
+     NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_ConnectDevice_NoAuth(WeaveDeviceManager *devMgr, uint64_t deviceId, const char *deviceAddrStr, CompleteFunct onComplete, ErrorFunct onError);
+     NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_ConnectDevice_PairingCode(WeaveDeviceManager *devMgr, uint64_t deviceId, const char *deviceAddrStr, const char *pairingCode,
+             CompleteFunct onComplete, ErrorFunct onError);
++    NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_ConnectDirect_PairingCode(WeaveDeviceManager *devMgr, uint64_t deviceId, const char *deviceAddrStr, const char *pairingCode,
++            CompleteFunct onComplete, ErrorFunct onError);
+     NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_ConnectDevice_AccessToken(WeaveDeviceManager *devMgr, uint64_t deviceId, const char *deviceAddrStr, const uint8_t *accessToken, uint32_t accessTokenLen,
+             CompleteFunct onComplete, ErrorFunct onError);
+     NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_RendezvousDevice_NoAuth(WeaveDeviceManager *devMgr, const IdentifyDeviceCriteria *deviceCriteria,
+@@ -308,6 +310,15 @@ exit:
+     }
+ }
+ 
++WEAVE_ERROR nl_Weave_DeviceManager_ConnectDirect_PairingCode(WeaveDeviceManager *devMgr, uint64_t deviceId,
++        const char *address, const char *pairingCode, CompleteFunct onComplete, ErrorFunct onError)
++{
++    IPAddress deviceAddr;
++    if (!address || !IPAddress::FromString(address, deviceAddr))
++        return WEAVE_ERROR_INVALID_ADDRESS;
++    return devMgr->ConnectDevice(deviceId, deviceAddr, pairingCode, NULL, onComplete, onError, true);
++}
++
+ WEAVE_ERROR nl_Weave_DeviceManager_NewDeviceManager(WeaveDeviceManager **outDevMgr)
+ {
+     WEAVE_ERROR err;
+diff --git a/src/device-manager/python/openweave/WeaveDeviceMgr.py b/src/device-manager/python/openweave/WeaveDeviceMgr.py
+index 826d5127..325dcfee 100644
+--- a/src/device-manager/python/openweave/WeaveDeviceMgr.py
++++ b/src/device-manager/python/openweave/WeaveDeviceMgr.py
+@@ -630,6 +630,15 @@ class WeaveDeviceManager(object):
+                 lambda: self._dmLib.nl_Weave_DeviceManager_ConnectDevice_AccessToken(self.devMgr, deviceId, WeaveUtility.StringToCString(deviceAddr), WeaveUtility.ByteArrayToVoidPtr(accessToken), len(accessToken), self._weaveStack.cbHandleComplete, self._weaveStack.cbHandleError)
+             )
+ 
++    def ConnectDirectWithPairingCode(self, deviceId, deviceAddr, pairingCode):
++        if not deviceAddr or not pairingCode or '\x00' in deviceAddr or '\x00' in pairingCode:
++            raise ValueError("Direct PASE requires an address and the owner's pairing code")
++        return self._weaveStack.CallAsync(
++            lambda: self._dmLib.nl_Weave_DeviceManager_ConnectDirect_PairingCode(
++                self.devMgr, deviceId, WeaveUtility.StringToCString(deviceAddr),
++                WeaveUtility.StringToCString(pairingCode), self._weaveStack.cbHandleComplete,
++                self._weaveStack.cbHandleError))
++
+     def RendezvousDevice(self, pairingCode=None, accessToken=None,
+                          targetFabricId=TargetFabricId_AnyFabric,
+                          targetModes=TargetDeviceMode_Any,
+@@ -1124,6 +1133,8 @@ class WeaveDeviceManager(object):
+ 
+             self._dmLib.nl_Weave_DeviceManager_ConnectDevice_PairingCode.argtypes = [ c_void_p, c_uint64, c_char_p, c_char_p, _CompleteFunct, _ErrorFunct ]
+             self._dmLib.nl_Weave_DeviceManager_ConnectDevice_PairingCode.restype = c_uint32
++            self._dmLib.nl_Weave_DeviceManager_ConnectDirect_PairingCode.argtypes = self._dmLib.nl_Weave_DeviceManager_ConnectDevice_PairingCode.argtypes
++            self._dmLib.nl_Weave_DeviceManager_ConnectDirect_PairingCode.restype = c_uint32
+ 
+             self._dmLib.nl_Weave_DeviceManager_ConnectDevice_AccessToken.argtypes = [ c_void_p, c_uint64, c_char_p, c_void_p, c_uint32, _CompleteFunct, _ErrorFunct ]
+             self._dmLib.nl_Weave_DeviceManager_ConnectDevice_AccessToken.restype = c_uint32
+diff --git a/src/lib/core/ExchangeContext.cpp b/src/lib/core/ExchangeContext.cpp
+index 08abd02a..b628d863 100644
+--- a/src/lib/core/ExchangeContext.cpp
++++ b/src/lib/core/ExchangeContext.cpp
+@@ -585,6 +585,18 @@ WEAVE_ERROR ExchangeContext::SendMessage(uint32_t profileId, uint8_t msgType, Pa
+     }
+ #endif // WEAVE_CONFIG_ENABLE_MESSAGE_CAPTURE
+ 
++    if (ServiceEndpointNodeId == 0 && ExchangeMgr != NULL && ExchangeMgr->FabricState != NULL &&
++        ExchangeMgr->FabricState->AcceptServiceEndpoints &&
++        WeaveFabricState::IsServiceEndpointNodeId(ExchangeMgr->FabricState->LocalNodeId))
++    {
++        ServiceEndpointNodeId = ExchangeMgr->FabricState->LocalNodeId;
++    }
++    if (ServiceEndpointNodeId != 0 && (msgInfo->Flags & kWeaveMessageFlag_ReuseSourceId) == 0)
++    {
++        msgInfo->SourceNodeId = ServiceEndpointNodeId;
++        msgInfo->Flags |= kWeaveMessageFlag_ReuseSourceId;
++    }
++
+     // Send the message via UDP or TCP/BLE based on the presence of a connection.
+     if (Con != NULL)
+     {
+diff --git a/src/lib/core/WeaveConnection.cpp b/src/lib/core/WeaveConnection.cpp
+index 7ffd9c68..0292f11e 100644
+--- a/src/lib/core/WeaveConnection.cpp
++++ b/src/lib/core/WeaveConnection.cpp
+@@ -1578,7 +1578,7 @@ void WeaveConnection::HandleDataReceived(TCPEndPoint *endPoint, PacketBuffer *da
+         // Verify that destination node identifier refers to the local node.
+         if (err == WEAVE_NO_ERROR)
+         {
+-            if (msgInfo.DestNodeId != msgLayer->FabricState->LocalNodeId && msgInfo.DestNodeId != kAnyNodeId)
++            if (msgInfo.DestNodeId != msgLayer->FabricState->LocalNodeId && msgInfo.DestNodeId != kAnyNodeId && !(msgLayer->FabricState->AcceptServiceEndpoints && (msgInfo.DestNodeId & 0xFFFFFFFF00000000ULL) == 0x18B4300200000000ULL))
+                 err = WEAVE_ERROR_INVALID_DESTINATION_NODE_ID;
+         }
+ 
+diff --git a/src/lib/core/WeaveExchangeMgr.cpp b/src/lib/core/WeaveExchangeMgr.cpp
+index dba2c362..d61d7a2f 100644
+--- a/src/lib/core/WeaveExchangeMgr.cpp
++++ b/src/lib/core/WeaveExchangeMgr.cpp
+@@ -146,6 +146,7 @@ WEAVE_ERROR WeaveExchangeManager::Shutdown()
+         }
+ #endif
+         MessageLayer = NULL;
++    LastDispatchedDestNodeId = 0;
+     }
+ 
+     OnExchangeContextChanged = NULL;
+@@ -648,6 +649,7 @@ void WeaveExchangeManager::DispatchMessage(WeaveMessageInfo *msgInfo, PacketBuff
+     // Decode the exchange header.
+     err = DecodeHeader(&exchangeHeader, msgInfo, msgBuf);
+     SuccessOrExit(err);
++    LastDispatchedDestNodeId = msgInfo->DestNodeId;
+ 
+     //Check if the version is supported
+     if ((msgInfo->MessageVersion != kWeaveMessageVersion_V1) &&
+@@ -828,6 +830,7 @@ void WeaveExchangeManager::DispatchMessage(WeaveMessageInfo *msgInfo, PacketBuff
+         ec->Con = msgCon;
+         ec->ExchangeId = exchangeHeader.ExchangeId;
+         ec->PeerNodeId = msgInfo->SourceNodeId;
++    ec->ServiceEndpointNodeId = (MessageLayer->FabricState->AcceptServiceEndpoints && WeaveFabricState::IsServiceEndpointNodeId(msgInfo->DestNodeId)) ? msgInfo->DestNodeId : 0;
+         if (msgInfo->InPacketInfo != NULL)
+         {
+             ec->PeerAddr = msgInfo->InPacketInfo->SrcAddress;
+@@ -1590,9 +1593,24 @@ WEAVE_ERROR WeaveExchangeManager::SendFromRetransTable(RetransTableEntry *entry)
+         len = entry->msgBuf->DataLength();
+ 
+         //Send the message through
+-        err = MessageLayer->SendMessage(ec->PeerAddr, ec->PeerPort, ec->PeerIntf,
+-                                        entry->msgBuf,
+-                                        msgSendFlags);
++        {
++            IPAddress srcAddr = IPAddress::Any;
++            uint64_t srcNodeId = (ec->ServiceEndpointNodeId != 0)
++                                     ? ec->ServiceEndpointNodeId
++                                     : MessageLayer->FabricState->LocalNodeId;
++            if (MessageLayer->FabricState->AcceptServiceEndpoints &&
++                WeaveFabricState::IsServiceEndpointNodeId(srcNodeId) &&
++                ec->PeerAddr.IsIPv6ULA())
++            {
++                srcAddr = IPAddress::MakeULA(
++                    WeaveFabricIdToIPv6GlobalId(MessageLayer->FabricState->FabricId),
++                    kWeaveSubnetId_Service,
++                    WeaveNodeIdToIPv6InterfaceId(srcNodeId));
++            }
++            err = MessageLayer->SendMessage(ec->PeerAddr, ec->PeerPort, ec->PeerIntf,
++                                            entry->msgBuf,
++                                            msgSendFlags, srcAddr);
++        }
+         //Reset the msgBuf start pointer and data length after sending
+         entry->msgBuf->SetStart(p);
+         entry->msgBuf->SetDataLength(len);
+diff --git a/src/lib/core/WeaveExchangeMgr.h b/src/lib/core/WeaveExchangeMgr.h
+index fb638a8b..b112435f 100644
+--- a/src/lib/core/WeaveExchangeMgr.h
++++ b/src/lib/core/WeaveExchangeMgr.h
+@@ -129,7 +129,8 @@ public:
+     WeaveExchangeManager *ExchangeMgr;          /**< [READ ONLY] Owning exchange manager. */
+     uint16_t mMsgProtocolVersion;               /**< Message Protocol version for the ExchangeContext. */
+     WeaveConnection *Con;                       /**< [READ ONLY] Associated Weave connection. */
+-    uint64_t PeerNodeId;                        /**< [READ ONLY] Node ID of peer node. */
++    uint64_t PeerNodeId;
++    uint64_t ServiceEndpointNodeId;                        /**< [READ ONLY] Node ID of peer node. */
+     IPAddress PeerAddr;                         /**< [READ ONLY] IP address of peer node. */
+     InterfaceId PeerIntf;                       /**< [READ ONLY] Outbound interface to be used when sending messages to the peer. (Only meaningful for UDP.) */
+     uint16_t PeerPort;                          /**< [READ ONLY] Port of peer node. */
+@@ -419,7 +420,8 @@ public:
+ 
+     WeaveExchangeManager(void);
+ 
+-    WeaveMessageLayer *MessageLayer;            /**< [READ ONLY] The associated WeaveMessageLayer object. */
++    WeaveMessageLayer *MessageLayer;
++    uint64_t LastDispatchedDestNodeId;            /**< [READ ONLY] The associated WeaveMessageLayer object. */
+     WeaveFabricState *FabricState;              /**< [READ ONLY] The associated FabricState object. */
+     uint8_t State;                              /**< [READ ONLY] The state of the WeaveExchangeManager object. */
+ 
+diff --git a/src/lib/core/WeaveFabricState.cpp b/src/lib/core/WeaveFabricState.cpp
+index 435f99c7..69db8df1 100644
+--- a/src/lib/core/WeaveFabricState.cpp
++++ b/src/lib/core/WeaveFabricState.cpp
+@@ -253,6 +253,7 @@ WEAVE_ERROR WeaveFabricState::Init(GroupKeyStoreBase *groupKeyStore)
+ 
+     FabricId = kFabricIdNotSpecified;
+     LocalNodeId = 1;
++    AcceptServiceEndpoints = false;
+     PairingCode = NULL;
+     DefaultSubnet = kWeaveSubnetId_PrimaryWiFi;
+     PeerCount = 0;
+diff --git a/src/lib/core/WeaveFabricState.h b/src/lib/core/WeaveFabricState.h
+index e463ac6d..44bf75e0 100644
+--- a/src/lib/core/WeaveFabricState.h
++++ b/src/lib/core/WeaveFabricState.h
+@@ -502,6 +502,8 @@ public:
+     WeaveMessageLayer *MessageLayer;                    // [READ ONLY] The associated WeaveMessageLayer object.
+     uint64_t FabricId;                                  // [READ ONLY] Node's Fabric Id (0 means node is not a member of a fabric).
+     uint64_t LocalNodeId;
++    bool AcceptServiceEndpoints;
++    static bool IsServiceEndpointNodeId(uint64_t nodeId) { return (nodeId & 0xFFFFFFFF00000000ULL) == 0x18B4300200000000ULL; }
+     const char *PairingCode;
+     uint16_t DefaultSubnet;
+     uint8_t State;                                      // [READ ONLY] State of the Weave Fabric State object
+diff --git a/src/lib/core/WeaveMessageLayer.cpp b/src/lib/core/WeaveMessageLayer.cpp
+index a7b97175..d139d75c 100644
+--- a/src/lib/core/WeaveMessageLayer.cpp
++++ b/src/lib/core/WeaveMessageLayer.cpp
+@@ -450,7 +450,19 @@ WEAVE_ERROR WeaveMessageLayer::SendMessage(const IPAddress &aDestAddr, uint16_t
+     payload = PacketBuffer::RightSize(payload);
+ 
+     // Send the message using the appropriate UDP endpoint(s).
+-    return SendMessage(destAddr, destPort, sendIntfId, payload, msgInfo->Flags);
++    {
++    IPAddress srcAddr = IPAddress::Any;
++    if (FabricState->AcceptServiceEndpoints &&
++        WeaveFabricState::IsServiceEndpointNodeId(msgInfo->SourceNodeId) &&
++        destAddr.IsIPv6ULA())
++    {
++        srcAddr = IPAddress::MakeULA(
++            WeaveFabricIdToIPv6GlobalId(FabricState->FabricId),
++            kWeaveSubnetId_Service,
++            WeaveNodeIdToIPv6InterfaceId(msgInfo->SourceNodeId));
++    }
++    return SendMessage(destAddr, destPort, sendIntfId, payload, msgInfo->Flags, srcAddr);
++    }
+ 
+ exit:
+     if ((res != WEAVE_NO_ERROR) &&
+@@ -554,7 +566,7 @@ void WeaveMessageLayer::CheckForceRefreshUDPEndPointsNeeded(WEAVE_ERROR err)
+  *
+  */
+ WEAVE_ERROR WeaveMessageLayer::SendMessage(IPAddress & destAddr, uint16_t destPort, InterfaceId sendIntfId,
+-                                           PacketBuffer * payload, uint32_t msgFlags)
++                                           PacketBuffer * payload, uint32_t msgFlags, const IPAddress & srcAddr)
+ {
+     WEAVE_ERROR err = WEAVE_NO_ERROR;
+     UDPEndPoint * ep;
+@@ -587,6 +599,7 @@ WEAVE_ERROR WeaveMessageLayer::SendMessage(IPAddress & destAddr, uint16_t destPo
+     pktInfo.DestAddress = destAddr;
+     pktInfo.DestPort = destPort;
+     pktInfo.Interface = sendIntfId;
++    pktInfo.SrcAddress = srcAddr;
+ 
+     // Check if drop flag is set; If so, do not send message; return WEAVE_NO_ERROR;
+     VerifyOrExit(!mDropMessage, err = WEAVE_NO_ERROR);
+@@ -886,7 +899,19 @@ WEAVE_ERROR WeaveMessageLayer::ResendMessage(const IPAddress &aDestAddr, uint16_
+     res = SelectDestNodeIdAndAddress(msgInfo->DestNodeId, destAddr);
+     SuccessOrExit(res);
+ 
+-    return SendMessage(destAddr, destPort, interfaceId, payload, msgInfo->Flags);
++    {
++    IPAddress srcAddr = IPAddress::Any;
++    if (FabricState->AcceptServiceEndpoints &&
++        WeaveFabricState::IsServiceEndpointNodeId(msgInfo->SourceNodeId) &&
++        destAddr.IsIPv6ULA())
++    {
++        srcAddr = IPAddress::MakeULA(
++            WeaveFabricIdToIPv6GlobalId(FabricState->FabricId),
++            kWeaveSubnetId_Service,
++            WeaveNodeIdToIPv6InterfaceId(msgInfo->SourceNodeId));
++    }
++    return SendMessage(destAddr, destPort, interfaceId, payload, msgInfo->Flags, srcAddr);
++    }
+ exit:
+     if ((res != WEAVE_NO_ERROR) &&
+         (payload != NULL) &&
+@@ -1231,7 +1256,17 @@ WEAVE_ERROR WeaveMessageLayer::DecodeHeader(PacketBuffer *msgBuf, WeaveMessageIn
+         // address of the connection). However it is much harder for UDP (no support in LwIP; requires
+         // use of IP_PKTINFO socket option in sockets). For now we just assume the intended destination
+         // is the local node.
+-        msgInfo->DestNodeId = FabricState->LocalNodeId;
++        if (FabricState->AcceptServiceEndpoints &&
++            msgInfo->InPacketInfo != NULL &&
++            msgInfo->InPacketInfo->DestAddress.IsIPv6ULA() &&
++            msgInfo->InPacketInfo->DestAddress.Subnet() == 5U)
++        {
++            msgInfo->DestNodeId = IPv6InterfaceIdToWeaveNodeId(msgInfo->InPacketInfo->DestAddress.InterfaceId());
++        }
++        else
++        {
++            msgInfo->DestNodeId = FabricState->LocalNodeId;
++        }
+     // Decode the encryption key identifier if present.
+     if (msgInfo->EncryptionType != kWeaveEncryptionType_None)
+     {
+@@ -1701,7 +1736,7 @@ void WeaveMessageLayer::HandleUDPMessage(UDPEndPoint *endPoint, PacketBuffer *ms
+     // Verify that destination node identifier refers to the local node.
+     if (err == WEAVE_NO_ERROR)
+     {
+-        if (msgInfo.DestNodeId != msgLayer->FabricState->LocalNodeId && msgInfo.DestNodeId != kAnyNodeId)
++        if (msgInfo.DestNodeId != msgLayer->FabricState->LocalNodeId && msgInfo.DestNodeId != kAnyNodeId && !(msgLayer->FabricState->AcceptServiceEndpoints && (msgInfo.DestNodeId & 0xFFFFFFFF00000000ULL) == 0x18B4300200000000ULL))
+             err = WEAVE_ERROR_INVALID_DESTINATION_NODE_ID;
+     }
+ 
+diff --git a/src/lib/core/WeaveMessageLayer.h b/src/lib/core/WeaveMessageLayer.h
+index 1bf664f6..0a31350d 100644
+--- a/src/lib/core/WeaveMessageLayer.h
++++ b/src/lib/core/WeaveMessageLayer.h
+@@ -831,7 +831,7 @@ private:
+     WEAVE_ERROR RefreshEndpoint(TCPEndPoint *& endPoint, bool enable, const char * name, IPAddressType addrType, IPAddress addr, uint16_t port);
+     WEAVE_ERROR RefreshEndpoint(UDPEndPoint *& endPoint, bool enable, const char * name, IPAddressType addrType, IPAddress addr, uint16_t port, InterfaceId intfId);
+ 
+-    WEAVE_ERROR SendMessage(IPAddress &destAddr, uint16_t destPort, InterfaceId sendIntfId, PacketBuffer *payload, uint32_t msgFlags);
++    WEAVE_ERROR SendMessage(IPAddress &destAddr, uint16_t destPort, InterfaceId sendIntfId, PacketBuffer *payload, uint32_t msgFlags, const IPAddress &srcAddr = IPAddress::Any);
+     WEAVE_ERROR SelectOutboundUDPEndPoint(const IPAddress & destAddr, uint32_t msgFlags, UDPEndPoint *& ep);
+     WEAVE_ERROR SelectDestNodeIdAndAddress(uint64_t& destNodeId, IPAddress& destAddr);
+     WEAVE_ERROR DecodeMessage(PacketBuffer *msgBuf, uint64_t sourceNodeId, WeaveConnection *con,
+diff --git a/src/lib/core/WeaveSecurityMgr.cpp b/src/lib/core/WeaveSecurityMgr.cpp
+index 6e0857de..4e07f991 100644
+--- a/src/lib/core/WeaveSecurityMgr.cpp
++++ b/src/lib/core/WeaveSecurityMgr.cpp
+@@ -2518,6 +2518,8 @@ WEAVE_ERROR WeaveSecurityManager::SendKeyErrorMsg(WeaveMessageInfo *rcvdMsgInfo,
+         ec = ExchangeManager->NewContext(con, this);
+     }
+     VerifyOrExit(ec != NULL, err = WEAVE_ERROR_NO_MEMORY);
++    if (FabricState->AcceptServiceEndpoints && WeaveFabricState::IsServiceEndpointNodeId(rcvdMsgInfo->DestNodeId))
++        ec->ServiceEndpointNodeId = rcvdMsgInfo->DestNodeId;
+ 
+     // Encode key error status code.
+     switch (keyErr)
+diff --git a/src/test-apps/CASEOptions.cpp b/src/test-apps/CASEOptions.cpp
+index f485c55f..5db25063 100644
+--- a/src/test-apps/CASEOptions.cpp
++++ b/src/test-apps/CASEOptions.cpp
+@@ -579,6 +579,21 @@ exit:
+ WEAVE_ERROR CASEOptions::HandleCertValidationResult(bool isInitiator, WEAVE_ERROR& validRes, WeaveCertificateData *peerCert,
+         uint64_t peerNodeId, WeaveCertificateSet& certSet, ValidationContext& validContext)
+ {
++    // Device enrollment accepts only the exact node certified by the production root.
++    // Keep every upstream signature, expiry and usage check in force.
++    const char *database = getenv("GUARD_ENROLLMENT_DB");
++    if (database && *database && validRes == WEAVE_NO_ERROR && peerCert && peerCert->CertType == kCertType_Device)
++    {
++        const WeaveCertificateData *root = validContext.TrustAnchor;
++        if (!root || !root->PublicKey.EC.ECPoint ||
++            root->PublicKey.EC.ECPointLen != nl::NestCerts::Production::Root::PublicKeyLength ||
++            memcmp(root->PublicKey.EC.ECPoint, nl::NestCerts::Production::Root::PublicKey,
++                   nl::NestCerts::Production::Root::PublicKeyLength) != 0)
++            validRes = WEAVE_ERROR_CERT_NOT_TRUSTED;
++        else if (peerCert->SubjectDN.AttrValue.WeaveId != peerNodeId)
++            validRes = WEAVE_ERROR_WRONG_CERT_SUBJECT;
++    }
++
+     // If the peer's certificate is otherwise valid...
+     if (validRes == WEAVE_NO_ERROR)
+     {
+diff --git a/src/test-apps/Makefile.am b/src/test-apps/Makefile.am
+index 6bdf8503..db62a941 100644
+--- a/src/test-apps/Makefile.am
++++ b/src/test-apps/Makefile.am
+@@ -1496,6 +1496,7 @@ mock_device_SOURCES                      = mock-device.cpp
+                                            MockFPServer.cpp                                         \
+                                            MockNPServer.cpp                                         \
+                                            MockOpActions.cpp                                        \
++                                           GuardEnrollment.cpp                                      \
+                                            MockPairingServer.cpp                                    \
+                                            MockSPServer.cpp                                         \
+                                            MockTimeSyncServer.cpp                                   \
+@@ -1552,7 +1553,7 @@ TestInetLayerDNS_LDFLAGS                = $(AM_CPPFLAGS)
+ TestInetLayerDNS_LDADD                  = libWeaveTestCommon.a $(COMMON_LDADD)
+ 
+ mock_device_CPPFLAGS                     = $(AM_CPPFLAGS) -I$(top_srcdir)/src/test-apps/schema
+-mock_device_LDADD                        = libWeaveTestCommon.a $(COMMON_LDADD)
++mock_device_LDADD                        = libWeaveTestCommon.a $(COMMON_LDADD) -lsqlite3
+ 
+ if CONFIG_BLE_PLATFORM_BLUEZ
+ mock_device_LDADD                       +=  @GLIB_LIBS@ @DBUS_LIBS@ -ldl -lrt
+diff --git a/src/test-apps/MockPairingServer.cpp b/src/test-apps/MockPairingServer.cpp
+index e8ee94b8..4fa65452 100644
+--- a/src/test-apps/MockPairingServer.cpp
++++ b/src/test-apps/MockPairingServer.cpp
+@@ -31,6 +31,8 @@
+ 
+ #include "ToolCommon.h"
+ #include "MockPairingServer.h"
++#include "GuardEnrollment.h"
++#include <stdlib.h>
+ #include <Weave/Support/CodeUtils.h>
+ #include <Weave/Profiles/WeaveProfiles.h>
+ #include <Weave/Profiles/common/CommonProfile.h>
+@@ -42,6 +44,22 @@ using namespace nl::Weave::Profiles::ServiceProvisioning;
+ using namespace nl::Weave::Encoding;
+ using namespace nl::Weave::TLV;
+ 
++static const char *LocalEnrollmentDatabase()
++{
++    const char *database = getenv("GUARD_ENROLLMENT_DB");
++    if (!database || !*database || !gCASEOptions.NodeCert || !gCASEOptions.NodePrivateKey)
++        return NULL;
++    const uint8_t *fixture = NULL;
++    uint16_t length = 0;
++    if (GetTestNodeCert(FabricState.LocalNodeId, fixture, length) &&
++        length == gCASEOptions.NodeCertLength && memcmp(fixture, gCASEOptions.NodeCert, length) == 0)
++        return NULL;
++    if (GetTestNodePrivateKey(FabricState.LocalNodeId, fixture, length) &&
++        length == gCASEOptions.NodePrivateKeyLength && memcmp(fixture, gCASEOptions.NodePrivateKey, length) == 0)
++        return NULL;
++    return database;
++}
++
+ MockPairingServer::MockPairingServer()
+ {
+     mExchangeMgr = NULL;
+@@ -50,6 +68,14 @@ MockPairingServer::MockPairingServer()
+ WEAVE_ERROR MockPairingServer::Init(nl::Weave::WeaveExchangeManager *exchangeMgr)
+ {
+     mExchangeMgr = exchangeMgr;
++    const char *db = getenv("GUARD_ENROLLMENT_DB");
++    const char *state = "closed";
++    if (db && *db)
++        state = LocalEnrollmentDatabase() ? "token and production device certificate required"
++                                          : "waiting for service credentials";
++    printf("Guard account enrollment: %s\n", state);
++    fflush(stdout);
++
+ 
+     // Register to receive unsolicited PairDeviceToAccount messages from the exchange manager.
+     WEAVE_ERROR err =
+@@ -70,51 +96,32 @@ void MockPairingServer::HandleClientRequest(nl::Weave::ExchangeContext *ec, cons
+                                             uint8_t msgType, PacketBuffer *payload)
+ {
+     WEAVE_ERROR err = WEAVE_NO_ERROR;
+-    char ipAddrStr[64];
+-    ec->PeerAddr.ToString(ipAddrStr, sizeof(ipAddrStr));
+     StatusReporting::StatusReport statusReport;
++    statusReport.mProfileId = kWeaveProfile_Common;
++    statusReport.mStatusCode = Common::kStatus_AccessDenied;
++    const char *database = LocalEnrollmentDatabase();
+ 
+-    // Fail messages for the wrong profile. This shouldn't happen, but better safe than sorry.
+-    if (profileId == kWeaveProfile_ServiceProvisioning)
++    if (profileId != kWeaveProfile_ServiceProvisioning || msgType != kMsgType_PairDeviceToAccount)
++        statusReport.mStatusCode = Common::kStatus_BadRequest;
++    else if (database && *database && msgInfo &&
++             msgInfo->PeerAuthMode == kWeaveAuthMode_CASE_Device &&
++             msgInfo->EncryptionType != kWeaveEncryptionType_None &&
++             msgInfo->SourceNodeId == ec->PeerNodeId)
+     {
+-        // Decode and dispatch the message.
+-        switch (msgType)
+-        {
+-        case kMsgType_PairDeviceToAccount:
+-        {
+-            PairDeviceToAccountMessage msg;
+-
+-            err = PairDeviceToAccountMessage::Decode(payload, msg);
+-            SuccessOrExit(err);
+-
+-            printf("PairDeviceToAccount request received from node %" PRIX64 " (%s)\n", ec->PeerNodeId, ipAddrStr);
+-            printf("  Service Id: %016" PRIX64 "\n", msg.ServiceId);
+-            printf("  Fabric Id: %016" PRIX64 "\n", msg.FabricId);
+-            printf("  Account Id: "); fwrite(msg.AccountId, 1, msg.AccountIdLen, stdout); printf("\n");
+-            printf("  Pairing Token (%d bytes): \n", (int)msg.PairingTokenLen);
+-            DumpMemory(msg.PairingToken, msg.PairingTokenLen, "    ", 16);
+-            printf("  Pairing Init Data (%d bytes): \n", (int)msg.PairingInitDataLen);
+-            DumpMemory(msg.PairingInitData, msg.PairingInitDataLen, "    ", 16);
+-            printf("  Device Init Data (%d bytes): \n", (int)msg.DeviceInitDataLen);
+-            DumpMemory(msg.DeviceInitData, msg.DeviceInitDataLen, "    ", 16);
+-
+-            statusReport.mProfileId = kWeaveProfile_Common;
+-            statusReport.mStatusCode = Common::kStatus_Success;
+-
+-            break;
+-        }
+-
+-        default:
+-            statusReport.mProfileId = kWeaveProfile_Common;
++        PairDeviceToAccountMessage msg;
++        if (PairDeviceToAccountMessage::Decode(payload, msg) != WEAVE_NO_ERROR)
+             statusReport.mStatusCode = Common::kStatus_BadRequest;
+-            break;
++        else
++        {
++            const GuardEnrollment::Result result = GuardEnrollment::Bind(database, ec->PeerNodeId,
++                msg.FabricId, msg.ServiceId, msg.AccountId, msg.AccountIdLen, msg.PairingToken, msg.PairingTokenLen);
++            if (result == GuardEnrollment::Committed)
++                statusReport.mStatusCode = Common::kStatus_Success;
++            else if (result == GuardEnrollment::StorageError)
++                statusReport.mStatusCode = Common::kStatus_InternalServerProblem;
+         }
+     }
+-    else
+-    {
+-        statusReport.mProfileId = kWeaveProfile_Common;
+-        statusReport.mStatusCode = Common::kStatus_BadRequest;
+-    }
++    printf("Guard account pairing status 0x%04x\n", statusReport.mStatusCode);
+ 
+     payload->SetDataLength(0);
+     err = statusReport.pack(payload);
+@@ -127,4 +134,5 @@ void MockPairingServer::HandleClientRequest(nl::Weave::ExchangeContext *ec, cons
+ exit:
+     if (payload != NULL)
+         PacketBuffer::Free(payload);
++    ec->Close();
+ }
+diff --git a/src/test-apps/TestWeaveTunnelServer.h b/src/test-apps/TestWeaveTunnelServer.h
+index bb01fefb..14cd1c3d 100644
+--- a/src/test-apps/TestWeaveTunnelServer.h
++++ b/src/test-apps/TestWeaveTunnelServer.h
+@@ -168,6 +168,8 @@ public:
+  */
+     WEAVE_ERROR Shutdown();
+ 
++    const VirtualRouteTable &GetRouteTable() const { return vRouteDB; }
++
+ private:
+     WeaveTunnelServer(const WeaveTunnelServer&);   // not defined
+ 
+diff --git a/src/test-apps/ToolCommon.cpp b/src/test-apps/ToolCommon.cpp
+index 31fefe3f..d23bc48c 100644
+--- a/src/test-apps/ToolCommon.cpp
++++ b/src/test-apps/ToolCommon.cpp
+@@ -1185,7 +1185,7 @@ void InitWeaveStack(bool listen, bool initExchangeMgr)
+ #endif
+ 
+ #if WEAVE_CONFIG_SECURITY_TEST_MODE
+-    FabricState.LogKeys = true;
++    FabricState.LogKeys = false;
+ #endif
+ 
+     // Initialize the WeaveMessageLayer object.
+diff --git a/src/test-apps/ToolCommonOptions.cpp b/src/test-apps/ToolCommonOptions.cpp
+index 762578bb..7d5a1051 100644
+--- a/src/test-apps/ToolCommonOptions.cpp
++++ b/src/test-apps/ToolCommonOptions.cpp
+@@ -301,7 +301,8 @@ bool WeaveNodeOptions::HandleOption(const char *progName, OptionSet *optSet, int
+         SubnetIdSet = true;
+         break;
+     case kToolCommonOpt_PairingCode:
+-        PairingCode = arg;
++        mPairingCodeStorage.assign(arg);
++        PairingCode = mPairingCodeStorage.c_str();
+         break;
+     case kToolCommonOpt_PersistentCntrFile:
+         // If file already exists then open it for write/update.
+diff --git a/src/test-apps/ToolCommonOptions.h b/src/test-apps/ToolCommonOptions.h
+index d4a4b563..35920972 100644
+--- a/src/test-apps/ToolCommonOptions.h
++++ b/src/test-apps/ToolCommonOptions.h
+@@ -25,6 +25,7 @@
+ #ifndef TOOLCOMMONOPTIONS_H_
+ #define TOOLCOMMONOPTIONS_H_
+ 
++#include <string>
+ #include <vector>
+ 
+ #include <SystemLayer/SystemLayer.h>
+@@ -151,6 +152,9 @@ public:
+     ~WeaveNodeOptions();
+ 
+     virtual bool HandleOption(const char *progName, OptionSet *optSet, int id, const char *name, const char *arg);
++
++private:
++    std::string mPairingCodeStorage;
+ };
+ 
+ extern WeaveNodeOptions gWeaveNodeOptions;

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle machined Nest Guard ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,23 A31,31 0 1,1 53.99,23 Z"
+        android:strokeWidth="6.5"
+        android:strokeColor="#00AFD7" />
+    <!-- Classic Nest house-shield silhouette inside -->
+    <path
+        android:fillColor="#17202A"
+        android:pathData="M54,36 L70,48.5 V65.5 C70,67.2 68.7,68.5 67,68.5 H41 C39.3,68.5 38,67.2 38,65.5 V48.5 L54,36 Z M54,42.5 L43,51 V63.5 H65 V51 L54,42.5 Z" />
+    <path
+        android:fillColor="#00AFD7"
+        android:pathData="M54,50.5 A4.5,4.5 0 1,1 53.99,50.5 Z" />
+</vector>

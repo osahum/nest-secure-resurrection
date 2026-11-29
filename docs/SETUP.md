@@ -1,0 +1,190 @@
+# Step-by-Step Setup Guide
+
+> **Reminder:** Read [DISCLAIMER.md](../DISCLAIMER.md) before proceeding. There is **no warranty and no support** — you operate this system entirely at your own risk.
+
+---
+
+## Before You Start
+
+Gather these items before running the installer:
+
+1. **A Linux home server on the same LAN as your Nest Guard** (Raspberry Pi, Dell Wyse thin client, mini-PC, old laptop, or Linux VM) with:
+   - Docker (`docker` CLI & running daemon)
+   - Python 3.10+
+   - `openssl` and `iproute2`
+   - A static LAN IP reservation in your router + **2 spare static LAN IPs** outside your router's DHCP pool.
+2. **Your Nest Guard's printed 6-character Entry Key** (printed on the underside label).
+3. **Your Nest Guard connected to your home Wi-Fi** (or fresh after factory reset + Wi-Fi provisioning via BLE/Weave) and its current LAN IP address from your router's DHCP leases table.
+4. **Optional:** Your **Nest Detect** sensors (with fresh CR123A 3V lithium batteries and their 6-character Entry Keys) and **Nest Tags**.
+
+---
+
+## Step 1 — Assign 3 Static LAN IPs to Your Home Server
+
+Nest Guard's stock firmware speaks Weave on standard port **11095** to three separate service endpoints (**Directory**, **Gateway/Tunnel**, and **Pairing**). To avoid port collisions, assign **three static IPv4 addresses** on the same LAN subnet to your server's network interface (for example, `192.168.1.50`, `192.168.1.51`, and `192.168.1.52`, reserving all three outside your router's DHCP range).
+
+### Example A: NetworkManager (`nmcli` — Fedora / RHEL / Ubuntu Desktop)
+```bash
+# Replace "Wired connection 1" with your actual connection name (`nmcli con show`)
+sudo nmcli con mod "Wired connection 1" +ipv4.addresses "192.168.1.51/24"
+sudo nmcli con mod "Wired connection 1" +ipv4.addresses "192.168.1.52/24"
+sudo nmcli con up "Wired connection 1"
+ip -4 addr show
+```
+
+### Example B: Netplan (Ubuntu Server)
+Edit `/etc/netplan/01-netcfg.yaml`:
+```yaml
+network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: no
+      addresses:
+        - 192.168.1.50/24
+        - 192.168.1.51/24
+        - 192.168.1.52/24
+      routes:
+        - to: default
+          via: 192.168.1.1
+      nameservers:
+        addresses: [1.1.1.1, 8.8.8.8]
+```
+Apply with:
+```bash
+sudo netplan apply
+```
+
+Make sure your host firewall (e.g., `ufw` or `firewalld`) allows **LAN-only** traffic on:
+- `11095/tcp` and `11095/udp` (from your Nest Guard's LAN subnet only)
+- `8420/tcp` (from your LAN or VPN subnet only — **never** expose raw HTTP `8420` directly to the public internet)
+
+---
+
+## Step 2 — Find Your Nest Guard's Node ID and Fabric ID
+
+If you don't already know your Nest Guard's 16-hex Weave Node ID (`18b4300000xxxxxx`) and Fabric ID:
+- The **Node ID** matches the Nest Guard's Wi-Fi MAC / EUI-64 printed on its label (often `18b4300000xxxxxx`) or visible via BLE/OpenWeave discovery.
+- Once the Docker image is built (or using `guard_status.py`), run a live PASE read with your 6-character Entry Key:
+  ```bash
+  NSR_GUARD_NODE_ID=18b4300000xxxxxx NSR_GUARD_IP=192.168.1.100 \
+    PYTHONPATH=/opt/nest-guard-enrollment \
+    python3 /opt/nest-guard-enrollment/guard_status.py
+  ```
+  It will prompt for the 6-character Entry Key (hidden input) and print your verified `node` and `fabric` IDs.
+
+---
+
+## Step 3 — Install the Server Stack
+
+Clone the repository onto your home Linux server and run the interactive installer:
+
+```bash
+git clone https://github.com/osahum/nest-secure-resurrection.git
+cd nest-secure-resurrection
+sudo ./server/setup.sh
+```
+
+What `setup.sh` does:
+1. Creates `/etc/nest-secure-resurrection.env` (`chmod 600`) with your LAN IPs, Nest Guard Node ID, and Fabric ID.
+2. Builds the `nest-secure-resurrection:latest` Docker image (clones upstream `openweave/openweave-core` at commit `e3c8ca3d`, applies `server/patches/`, and compiles `owner-service-v2`, `weave`, and Python `_WeaveDeviceMgr.so`).
+   - *First build takes ~5–15 minutes depending on CPU speed.*
+3. Generates your own unique local **secp224r1 OpenWeave CA & endpoint certificates** in `/var/lib/nest-guard-controller/service-identity-v2/`.
+4. Launches the three Docker containers (`wyse-owner-directory`, `wyse-owner-pairing`, `wyse-owner-gateway`) with `--restart unless-stopped`.
+5. Installs and starts `nest-guard-api.service` (systemd) on port `8420` and auto-generates a cryptographically random API Bearer Token at:
+   ```text
+   /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token
+   ```
+
+Verify everything is healthy:
+```bash
+sudo docker ps
+sudo systemctl status nest-guard-api.service
+curl -s http://127.0.0.1:8420/api/v1/health
+```
+
+---
+
+## Step 4 — Enroll Your Nest Guard
+
+Run the one-time owner enrollment script on your home server (it will prompt for your Nest Guard's 6-character Entry Key at a hidden prompt):
+
+```bash
+sudo bash -c 'set -a; source /etc/nest-secure-resurrection.env; set +a; \
+  python3 /opt/nest-guard-enrollment/guard_enroll.py'
+```
+
+What happens:
+1. Issues a one-time pairing token in your local SQLite `accounts.sqlite` database.
+2. Connects directly to Nest Guard over your LAN using PASE (Entry Key).
+3. Provisions your local `service-config.weave` and triggers service registration against your local Directory, Pairing, and Gateway containers.
+4. Nest Guard opens its persistent encrypted Weave Tunnel to `wyse-owner-gateway` and begins streaming live WDM state!
+
+Verify Guard is connected and online:
+```bash
+TOKEN="$(sudo cat /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token)"
+curl -s -H "Authorization: Bearer ${TOKEN}" http://127.0.0.1:8420/api/v1/status | python3 -m json.tool | head -n 40
+```
+
+---
+
+## Step 5 — Pair Nest Detect Sensors (Optional)
+
+You can pair Nest Detects either **directly from the Android app** (*Devices → Add a Nest Detect*) or from the command line on your home server:
+
+1. Insert a fresh **CR123A 3V lithium battery** (e.g., Duracell / Panasonic / Energizer) into the Nest Detect and wake it (press the front button or pull the battery tab so it pulses blue).
+2. Run:
+   ```bash
+   sudo bash -c 'set -a; source /etc/nest-secure-resurrection.env; set +a; \
+     python3 /opt/nest-guard-enrollment/detect_enroll.py'
+   ```
+3. Enter the Nest Detect's 6-character Entry Key when prompted. Nest Guard assists Thread discovery and joins the Detect to your local Weave fabric and WDM gateway.
+
+> **Battery tip:** Avoid old-shelf CR123A cells with elevated internal resistance (ESR). The server automatically decodes each Detect's `BatteryAlgoLogTrait` (`0x235a0240`) and warns you in the app if a cell's voltage drops or ESR climbs high enough to cause phantom motion triggers.
+
+---
+
+## Step 6 — Install & Configure the Android App
+
+### Option A: Download Pre-Built APK
+1. Download `NestSecureResurrection-v1.0.0.apk` from the **[GitHub Releases](../../releases)** page onto your Android phone.
+2. Install the APK (enable *Install unknown apps* for your browser/file manager if prompted).
+
+### Option B: Build the APK Yourself from Source
+Requires **JDK 21** and the **Android SDK (API 36)**:
+```bash
+cd android
+# Create local.properties pointing to your Android SDK
+echo "sdk.dir=/path/to/your/Android/sdk" > local.properties
+./gradlew testDebugUnitTest assembleDebug
+# APK output: android/app/build/outputs/apk/debug/app-debug.apk
+```
+*(Optional: if you want your personal build to pre-fill your own server URL/token, you may add `nestguard.defaultUrl=...` and `nestguard.defaultToken=...` in your local gitignored `android/local.properties`.)*
+
+### Connect the App to Your Home Server
+1. Retrieve your Bearer Token on your home server:
+   ```bash
+   sudo cat /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token
+   ```
+2. Open the app → **Settings → Home Hub connection**:
+   - **Server address:**
+     - On home Wi-Fi or Tailscale: `http://<HOME_SERVER_IP>:8420` (e.g., `http://192.168.1.50:8420` or `http://100.x.y.z:8420`)
+     - Via HTTPS reverse proxy / Cloudflare Tunnel: `https://alarm.yourdomain.com`
+   - **Access key (API Token):** paste the token from step 1.
+3. Tap **Test connection**, then **Save**.
+4. Set your **Master Passcode**, add household **People & Schedules**, and optionally tap **Nest Tags** to the back of your phone (NFC) to enroll them!
+
+---
+
+## Step 7 — Remote Access Away from Home
+
+To receive live alerts and arm/disarm while away from your home Wi-Fi, see **[REMOTE_ACCESS.md](REMOTE_ACCESS.md)** to pick the method that fits your network (Tailscale, Cloudflare Tunnel, DDNS + Reverse Proxy, or a Cloud VPS WireGuard relay).
+
+---
+
+## Running Backend Unit Tests
+
+```bash
+cd server
+python3 -m pytest tests/test_wyse_guard_api.py -v
+```

@@ -1,6 +1,6 @@
 # Nest Secure Resurrection
 
-Self-hosted local server + native Android app that brings retired **Nest Guard**, **Nest Detect**, and **Nest Tag** hardware back to life — **completely locally, with zero cloud dependency and zero firmware modification**.
+Self-hosted local server + native Android & iOS apps + local Apple HomeKit bridge that brings retired **Nest Guard**, **Nest Detect**, and **Nest Tag** hardware back to life — **completely locally, with zero cloud dependency and zero firmware modification**.
 
 > [!CAUTION]
 > **NO WARRANTY · NO SUPPORT · USE AT YOUR OWN RISK**
@@ -20,8 +20,8 @@ Here is why that is possible:
    - **Owner Directory** (`TCP/UDP 11095`) — tells Nest Guard where your local Pairing and Tunnel/Gateway services live.
    - **Owner Pairing** (`TCP/UDP 11095`) — authenticates your Nest Guard's factory device certificate and commits your local account binding to SQLite.
    - **Owner Gateway / WDM Engine** (`TCP/UDP 11095` + IPv6 Weave Tunnel) — maintains a persistent encrypted tunnel with Nest Guard and your Thread-connected Nest Detects, handles real-time **WDM** (Weave Data Management) state subscriptions, arm/disarm commands, passcode/NFC Tag sync, and sensor settings.
-   - **Local REST + SSE API** (`HTTP :8420`, Bearer-token authenticated) — bridges your local OpenWeave state to the Android app (and optionally Google Home).
-   - **Native Android App** (Kotlin + Jetpack Compose) — connects to your home server over LAN or your own remote tunnel for live control, instant push-style alarm alerts via SSE, sensor management, user passcodes & schedules, Nest Tag NFC scanning, and event history.
+   - **Local REST + SSE API** (`HTTP :8420`, Bearer-token authenticated) — bridges your local OpenWeave state to the Android & iOS apps, local **Apple HomeKit (Apple Home)** bridge, and optional Google Home bridge.
+   - **Native Android & iOS Apps** (Kotlin + Jetpack Compose / Swift + SwiftUI) — connect to your home server over LAN or your own remote tunnel for live control, instant alarm alerts via SSE, sensor management, user passcodes & schedules, Nest Tag NFC scanning, Apple HomeKit QR pairing, and event history.
 
 ```
 [Nest Detect (Thread)] ──▶ [Nest Guard (Stock Firmware, Wi-Fi)]
@@ -61,6 +61,7 @@ Here is why that is possible:
 - **Multi-User Passcodes & Schedules** — create/edit keypad PINs and active time schedules synced directly to Nest Guard.
 - **Nest Tag (NFC) Enrollment** — tap physical Nest Tags directly to your Android phone's NFC reader to enroll and assign them to users.
 - **Live Activity Timeline** — SQLite-backed event history with category & device filters.
+- **Native iOS App & Apple HomeKit Bridge** — SwiftUI companion app for iPhone/iPad (installable free via SideStore/Sideloadly/AltStore or Xcode) plus an opt-in **100% local Apple HomeKit (HAP)** bridge exposing Nest Guard and every Nest Detect natively in Apple Home & Siri. See **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**.
 
 ---
 
@@ -94,7 +95,7 @@ Here is why we could revive the security system cleanly, but hit a hard wall on 
   - **Mode B — Direct Cloud VPS (Zero home server hardware required!):**
     - Any \$3–\$5/month Linux VPS with **1 public IPv4 address** (runs Directory/Gateway/Pairing on ports `11095`, `11096`, `11097` + Caddy HTTPS on port `443`).
     - Works just like Google's original Nest cloud: once you send `service-config.weave` over BLE from a laptop at home once (`guard_ble_provision.py --register-service`), Nest Guard connects **outbound** to your VPS on its own — no Raspberry Pi or home router port-forwarding required!
-- **An Android phone** (Android 8.0 / API 26+) for the companion app.
+- **An Android phone** (Android 8.0 / API 26+) or **iPhone / iPad** (iOS 17+ for the native SwiftUI app, or any iOS device for Apple HomeKit).
 
 ### 2. Home Server vs. Direct Cloud VPS — Which Should You Pick?
 
@@ -173,6 +174,7 @@ The interactive script lets you choose **Mode 1 (Home LAN Server)** or **Mode 2 
 
 - **[DISCLAIMER.md](DISCLAIMER.md)** — Safety, liability, and no-support notice (read first).
 - **[docs/SETUP.md](docs/SETUP.md)** — Complete step-by-step installation, enrollment, Detect pairing, NFC Tag setup, and building from source.
+- **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)** — Easiest ways to install the native iOS app (SideStore, Sideloadly, AltStore, Xcode) and set up the local Apple HomeKit (Apple Home & Siri) bridge.
 - **[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md)** — Detailed setup guides for Tailscale, Cloudflare Tunnel, Caddy/Traefik DDNS + HTTPS, and Cloud VPS + WireGuard relay.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Technical deep-dive into OpenWeave protocols, WDM traits, battery ESR telemetry, and container architecture.
 
@@ -192,7 +194,8 @@ nest-secure-resurrection/
 │   ├── systemd/                   # systemd unit file template
 │   └── tests/                     # Python unit tests (pytest)
 ├── android/                       # Native Kotlin + Jetpack Compose Android app
-├── docs/                          # Setup, remote access, and architecture guides
+├── ios/                           # Native SwiftUI iOS app + NestGuardCore Swift package
+├── docs/                          # Setup, iOS/HomeKit, remote access, and architecture guides
 ├── DISCLAIMER.md
 └── LICENSE                        # Apache License 2.0
 ```

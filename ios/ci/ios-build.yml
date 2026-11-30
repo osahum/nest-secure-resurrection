@@ -1,0 +1,77 @@
+name: Build iOS App & Core Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios-build.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run NestGuardCore unit tests
+        working-directory: ios/Packages/NestGuardCore
+        run: swift test
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned iOS Release app
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project NestSecureResurrection.xcodeproj \
+            -scheme NestSecureResurrection \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA for SideStore / AltStore / Sideloadly
+        working-directory: ios
+        run: |
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          rm -rf build/Payload build/NestSecureResurrection.ipa
+          mkdir -p build/Payload
+          cp -R "$APP_PATH" build/Payload/
+          (cd build && zip -r -y NestSecureResurrection.ipa Payload)
+          ls -lh build/NestSecureResurrection.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NestSecureResurrection-iOS-IPA
+          path: ios/build/NestSecureResurrection.ipa
+          retention-days: 30
+
+      - name: Attach IPA to GitHub Release (on release published)
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.release.tag_name }}"
+          cp ios/build/NestSecureResurrection.ipa "ios/build/NestSecureResurrection-${TAG}.ipa"
+          gh release upload "$TAG" "ios/build/NestSecureResurrection-${TAG}.ipa" --clobber

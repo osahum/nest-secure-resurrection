@@ -41,6 +41,7 @@ for _cand in (_HERE.parent, _HERE.parent / "enrollment", _HERE.parent / "local-e
 
 import guard_alarm  # type: ignore
 import wyse_ghome  # type: ignore
+import wyse_homekit  # type: ignore
 
 DEFAULT_STATE_FILE = Path("/var/lib/nest-guard-controller/owner-service-v2/state/guard-wdm-state.json")
 DEFAULT_DETECTS_STATE_FILE = Path("/var/lib/nest-guard-controller/owner-service-v2/state/detects-wdm-state.json")
@@ -2541,11 +2542,14 @@ class GuardApiContext:
         token_file: Path = DEFAULT_TOKEN_FILE,
         ghome_config_file: Path | None = None,
         ghome_service_account_file: Path | None = None,
+        homekit_config_file: Path | None = None,
+        homekit_state_file: Path | None = None,
         history_db: Path = DEFAULT_HISTORY_DB,
         command_file: Path = DEFAULT_COMMAND_FILE,
         command_result_file: Path = DEFAULT_COMMAND_RESULT_FILE,
         remote_control_supported: bool = True,
         ghome_enabled: bool | None = None,
+        homekit_enabled: bool | None = None,
     ):
         self.state_file = state_file
         self.detects_state_file = detects_state_file or (state_file.parent / "detects-wdm-state.json")
@@ -2558,6 +2562,8 @@ class GuardApiContext:
         self.ghome_service_account_file = ghome_service_account_file or (
             self.ghome_config_file.parent / "ghome-service-account.json"
         )
+        self.homekit_config_file = homekit_config_file or (token_file.parent / "homekit-config.json")
+        self.homekit_state_file = homekit_state_file or (token_file.parent / "homekit-state.json")
         self.history = GuardHistoryStore(history_db)
         self.command_file = command_file
         self.command_result_file = command_result_file
@@ -2578,6 +2584,13 @@ class GuardApiContext:
             self.ghome_service_account_file,
             enabled=ghome_enabled,
         )
+        self.homekit = wyse_homekit.HomeKitBridge(
+            self,
+            sys.modules[__name__],
+            self.homekit_config_file,
+            self.homekit_state_file,
+            enabled=homekit_enabled,
+        )
         self._poller = threading.Thread(target=self._watch_state_loop, daemon=True)
         self._poller.start()
 
@@ -2586,6 +2599,10 @@ class GuardApiContext:
 
     def stop(self) -> None:
         self._stop_event.set()
+        try:
+            self.homekit.stop()
+        except Exception:
+            pass
 
     def _current_state_sig(self) -> tuple[Any, Any, Any] | None:
         if not self.state_file.exists():
@@ -2705,6 +2722,7 @@ class GuardApiContext:
                 self.broadcast("state", normalized)
                 self.ghome.report_state_async(normalized)
                 self.ghome.sync_if_topology_changed(normalized)
+                self.homekit.update_state(normalized)
                 cur_alarm = normalized["combined_alarm_state"]
                 cur_arm = f"{normalized['arm_mode']}:{normalized['arm_state']}"
                 cur_ac = bool((normalized.get("power") or {}).get("ac_present", True))
@@ -2840,6 +2858,10 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.OK, st)
                 except Exception as exc:
                     self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+                return
+
+            if path == "/api/v1/homekit/status":
+                self._send_json(HTTPStatus.OK, ctx.homekit.status_payload())
                 return
 
             if path == "/api/v1/detects":
@@ -3002,6 +3024,23 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 ctx.ghome.handle_post(self, parsed)
                 return
             if not self._require_auth():
+                return
+
+            if path == "/api/v1/homekit/reset-pairing":
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                    if 0 < length <= 65536:
+                        self.rfile.read(length)
+                    elif length > 65536 or length < 0:
+                        self.close_connection = True
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid request body length"})
+                        return
+                except ValueError:
+                    self.close_connection = True
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Content-Length"})
+                    return
+                res = ctx.homekit.reset_pairing()
+                self._send_json(HTTPStatus.OK, res)
                 return
 
             if path == "/api/v1/ghome/sync":
@@ -3764,6 +3803,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         default=wyse_ghome.DEFAULT_SERVICE_ACCOUNT_FILE,
     )
+    p.add_argument("--homekit-config-file", type=Path, default=wyse_homekit.DEFAULT_HOMEKIT_CONFIG_FILE)
+    p.add_argument("--homekit-state-file", type=Path, default=wyse_homekit.DEFAULT_HOMEKIT_STATE_FILE)
     p.add_argument("--history-db", type=Path, default=DEFAULT_HISTORY_DB)
     p.add_argument("--command-file", type=Path, default=DEFAULT_COMMAND_FILE)
     p.add_argument("--command-result-file", type=Path, default=DEFAULT_COMMAND_RESULT_FILE)
@@ -3790,6 +3831,8 @@ def main(argv: list[str] | None = None) -> int:
         token_file=args.token_file,
         ghome_config_file=args.ghome_config_file,
         ghome_service_account_file=args.ghome_service_account_file,
+        homekit_config_file=args.homekit_config_file,
+        homekit_state_file=args.homekit_state_file,
         history_db=args.history_db,
         command_file=args.command_file,
         command_result_file=args.command_result_file,

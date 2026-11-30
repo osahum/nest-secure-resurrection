@@ -18,6 +18,15 @@ api-token
 service-account*.json
 guard-settings.json
 *-wdm-state.json
+homekit-config.json
+homekit-state.json
+
+# iOS / Swift
+ios/build/
+ios/*.xcodeproj/
+ios/Packages/NestGuardCore/.build/
+ios/Packages/NestGuardCore/.swiftpm/
+*.ipa
 
 # Android / Gradle
 android/local.properties

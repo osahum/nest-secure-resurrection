@@ -11,6 +11,7 @@ import android.os.IBinder
 import com.osahum.nestguard.alarm.AlarmNotificationManager
 import com.osahum.nestguard.alarm.AlarmSoundPlayer
 import com.osahum.nestguard.data.GuardApiClient
+import com.osahum.nestguard.data.ServerConfig
 import com.osahum.nestguard.data.SettingsPrefs
 import com.osahum.nestguard.model.AlarmPayload
 import com.osahum.nestguard.model.AlarmState
@@ -21,6 +22,7 @@ import com.osahum.nestguard.ui.alarm.AlarmAlertActivity
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import okhttp3.sse.EventSource
 
@@ -30,9 +32,15 @@ class GuardMonitorService : Service() {
     @Volatile
     private var eventSource: EventSource? = null
     @Volatile
+    private var reconnectFuture: ScheduledFuture<*>? = null
+    @Volatile
+    private var remindMeFuture: ScheduledFuture<*>? = null
+    @Volatile
+    private var cachedConfig: ServerConfig? = null
+    @Volatile
     private var stopped = false
     @Volatile
-    private var backoffSeconds = 2L
+    private var backoffSeconds = 3L
     @Volatile
     private var latestStatus: GuardStatus? = null
     private var lastAlarmState: AlarmState? = null
@@ -47,6 +55,7 @@ class GuardMonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val prefs = SettingsPrefs(this)
         val cfg = prefs.load()
+        cachedConfig = cfg
         if (!cfg.backgroundMonitorEnabled || !cfg.isConfigured) {
             stopSelf()
             return START_NOT_STICKY
@@ -68,9 +77,17 @@ class GuardMonitorService : Service() {
         }
 
         stopped = false
+        backoffSeconds = 3L
         connectStream()
         registerNetworkCallback()
-        scheduler.scheduleAtFixedRate({ checkRemindMe() }, 30L, 60L, TimeUnit.SECONDS)
+        // Only run the bedtime reminder timer when actually enabled (and every 5 min, not 60s),
+        // cancelling any previously scheduled timer so repeated onStartCommand calls never stack.
+        remindMeFuture?.cancel(false)
+        remindMeFuture = if (cfg.remindMeEnabled) {
+            scheduler.scheduleAtFixedRate({ checkRemindMe() }, 60L, 300L, TimeUnit.SECONDS)
+        } else {
+            null
+        }
         return START_STICKY
     }
 
@@ -93,19 +110,24 @@ class GuardMonitorService : Service() {
 
     private fun connectStream() {
         if (stopped) return
-        val cfg = SettingsPrefs(this).load()
+        val cfg = cachedConfig ?: SettingsPrefs(this).load().also { cachedConfig = it }
         if (!cfg.isConfigured) return
 
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
         eventSource?.cancel()
+        // Standby monitor mode only wakes the phone for alert-worthy changes (alarm, prealarm,
+        // arm/disarm, tamper, power out, offline) — ignoring routine sensor keepalives/motion chatter.
         eventSource = apiClient.openEventStream(
             cfg = cfg,
+            monitorMode = true,
             onState = { status ->
-                backoffSeconds = 2L
+                backoffSeconds = 3L
                 latestStatus = status
                 handleStateUpdate(status)
             },
             onAlarm = { alarm ->
-                val cfgNow = SettingsPrefs(this).load()
+                val cfgNow = cachedConfig ?: SettingsPrefs(this).load().also { cachedConfig = it }
                 if (alarm.level == "ALARMING" || alarm.test || cfgNow.preAlarmPhoneAlert) {
                     triggerAlarmAlert(alarm)
                 }
@@ -117,8 +139,9 @@ class GuardMonitorService : Service() {
             onConnectionChanged = { connected, _ ->
                 if (!connected && !stopped) {
                     val delay = backoffSeconds
-                    backoffSeconds = (backoffSeconds * 2L).coerceAtMost(30L)
-                    scheduler.schedule({ connectStream() }, delay, TimeUnit.SECONDS)
+                    backoffSeconds = (backoffSeconds * 2L).coerceAtMost(120L)
+                    reconnectFuture?.cancel(false)
+                    reconnectFuture = scheduler.schedule({ connectStream() }, delay, TimeUnit.SECONDS)
                 }
             },
         )
@@ -126,8 +149,7 @@ class GuardMonitorService : Service() {
 
     private fun checkRemindMe() {
         if (stopped) return
-        val prefs = SettingsPrefs(this)
-        val cfg = prefs.load()
+        val cfg = cachedConfig ?: return
         if (!cfg.remindMeEnabled || !cfg.isConfigured) return
         val st = latestStatus ?: return
         if (st.armMode != ArmMode.DISARMED || st.armState != ArmState.DISARMED) return
@@ -136,6 +158,7 @@ class GuardMonitorService : Service() {
         val nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         if (nowMin !in cfg.remindMeTimeMinutes..(cfg.remindMeTimeMinutes + 10)) return
 
+        val prefs = SettingsPrefs(this)
         val dayKey = "%04d-%03d".format(Locale.US, cal.get(Calendar.YEAR), cal.get(Calendar.DAY_OF_YEAR))
         if (prefs.getLastRemindDayKey() == dayKey) return
         prefs.setLastRemindDayKey(dayKey)
@@ -147,7 +170,7 @@ class GuardMonitorService : Service() {
     }
 
     private fun handleStateUpdate(status: GuardStatus) {
-        val cfg = SettingsPrefs(this).load()
+        val cfg = cachedConfig ?: SettingsPrefs(this).load().also { cachedConfig = it }
         val effAlarm = status.effectiveAlarmState
         val prevAlarm = lastAlarmState
         lastAlarmState = effAlarm
@@ -258,6 +281,8 @@ class GuardMonitorService : Service() {
 
     override fun onDestroy() {
         stopped = true
+        reconnectFuture?.cancel(false)
+        remindMeFuture?.cancel(false)
         networkCallback?.let {
             try {
                 (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.unregisterNetworkCallback(it)

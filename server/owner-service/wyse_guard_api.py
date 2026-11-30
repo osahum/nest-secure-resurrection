@@ -2580,7 +2580,11 @@ class GuardApiContext:
         self.command_result_file = command_result_file
         self.remote_control_supported = remote_control_supported
         self._sse_lock = threading.Lock()
-        self._sse_queues: list[queue.Queue[tuple[str, dict[str, Any]]]] = []
+        self._sse_queues: list[tuple[queue.Queue[tuple[str, dict[str, Any]]], str]] = []
+        try:
+            self._sse_keepalive_sec = max(15.0, min(float(os.environ.get("NSR_SSE_KEEPALIVE_SEC", "50")), 120.0))
+        except ValueError:
+            self._sse_keepalive_sec = 50.0
         self._stop_event = threading.Event()
         self._cmd_lock = threading.Lock()
         self._settings_lock = threading.RLock()
@@ -2772,21 +2776,23 @@ class GuardApiContext:
             self._status_cache_mono = time.monotonic()
         return dict(fresh)
 
-    def register_sse(self) -> queue.Queue[tuple[str, dict[str, Any]]]:
+    def register_sse(self, mode: str = "full") -> queue.Queue[tuple[str, dict[str, Any]]]:
+        clean_mode = "monitor" if str(mode).strip().lower() == "monitor" else "full"
         q: queue.Queue[tuple[str, dict[str, Any]]] = queue.Queue(maxsize=64)
         with self._sse_lock:
-            self._sse_queues.append(q)
+            self._sse_queues.append((q, clean_mode))
         return q
 
     def unregister_sse(self, q: queue.Queue[tuple[str, dict[str, Any]]]) -> None:
         with self._sse_lock:
-            if q in self._sse_queues:
-                self._sse_queues.remove(q)
+            self._sse_queues = [(qq, m) for (qq, m) in self._sse_queues if qq is not q]
 
-    def broadcast(self, event_name: str, data: dict[str, Any]) -> None:
+    def broadcast(self, event_name: str, data: dict[str, Any], *, target_mode: str | None = None) -> None:
         with self._sse_lock:
-            queues = list(self._sse_queues)
-        for q in queues:
+            entries = list(self._sse_queues)
+        for q, mode in entries:
+            if target_mode is not None and mode != target_mode:
+                continue
             try:
                 q.put_nowait((event_name, data))
             except queue.Full:
@@ -2795,6 +2801,62 @@ class GuardApiContext:
                     q.put_nowait((event_name, data))
                 except queue.Empty:
                     pass
+
+    @staticmethod
+    def _monitor_state_sig(normalized: dict[str, Any]) -> tuple[Any, ...]:
+        """Fields that warrant waking a standby mobile monitor client."""
+        power = normalized.get("power") or {}
+        return (
+            normalized.get("online"),
+            normalized.get("arm_mode"),
+            normalized.get("arm_state"),
+            normalized.get("alarm_state"),
+            normalized.get("panic_state"),
+            normalized.get("combined_alarm_state"),
+            normalized.get("tamper_state"),
+            normalized.get("trigger_summary"),
+            bool(power.get("ac_present", True)),
+            power.get("battery_health"),
+        )
+
+    @staticmethod
+    def _ui_state_sig(normalized: dict[str, Any]) -> tuple[Any, ...]:
+        """Fields visible in foreground UI (ignores routine keepalive/age_seconds jitter)."""
+        power = normalized.get("power") or {}
+        detects = normalized.get("detects") or []
+        det_sig = tuple(
+            (
+                d.get("node_id"),
+                d.get("online"),
+                d.get("open_close_state"),
+                d.get("motion_detected"),
+                d.get("tamper_state"),
+                d.get("battery_health"),
+                d.get("battery_voltage_v"),
+                d.get("fixture_label"),
+                d.get("placement"),
+                d.get("pathlight_mode"),
+                d.get("chime_mode"),
+                d.get("quiet_open_enabled"),
+                d.get("motion_enabled"),
+                d.get("home_enabled"),
+                d.get("away_enabled"),
+            )
+            for d in detects
+            if isinstance(d, dict)
+        )
+        return (
+            GuardApiContext._monitor_state_sig(normalized),
+            power.get("battery_pct"),
+            power.get("charging"),
+            normalized.get("ambient_motion_detected"),
+            normalized.get("installation_mode"),
+            normalized.get("health_badge"),
+            len(normalized.get("health_alerts") or []),
+            len(normalized.get("blocking_issues") or []),
+            (normalized.get("settings") or {}).get("version"),
+            det_sig,
+        )
 
     def _sync_scheduled_users_if_needed(self) -> None:
         with self._settings_lock:
@@ -2817,6 +2879,8 @@ class GuardApiContext:
 
     def _watch_state_loop(self) -> None:
         last_sig: tuple[int, int] | None = None
+        last_ui_sig: tuple[Any, ...] | None = None
+        last_monitor_sig: tuple[Any, ...] | None = None
         last_alarm: str | None = None
         last_arm: str | None = None
         last_ac: bool | None = None
@@ -2836,7 +2900,14 @@ class GuardApiContext:
                     continue
                 last_sig = sig
                 normalized = self.get_normalized_status(ingest_history=True)
-                self.broadcast("state", normalized)
+                ui_sig = self._ui_state_sig(normalized)
+                mon_sig = self._monitor_state_sig(normalized)
+                if ui_sig != last_ui_sig:
+                    last_ui_sig = ui_sig
+                    self.broadcast("state", normalized, target_mode="full")
+                if mon_sig != last_monitor_sig:
+                    last_monitor_sig = mon_sig
+                    self.broadcast("state", normalized, target_mode="monitor")
                 self.ghome.report_state_async(normalized)
                 self.ghome.sync_if_topology_changed(normalized)
                 self.homekit.update_state(normalized)
@@ -3115,7 +3186,8 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                         return True
                     return False
 
-                q = ctx.register_sse()
+                sse_mode = (parse_qs(parsed.query).get("mode") or ["full"])[0].strip().lower()
+                q = ctx.register_sse(mode=sse_mode)
                 try:
                     try:
                         initial = ctx.get_normalized_status()
@@ -3136,7 +3208,7 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                             if _peer_closed():
                                 break
                             now_m = time.monotonic()
-                            if now_m - last_keepalive >= 15.0:
+                            if now_m - last_keepalive >= ctx._sse_keepalive_sec:
                                 _write_chunk(b": keepalive\n\n")
                                 last_keepalive = now_m
                     if ctx._stop_event.is_set():

@@ -71,7 +71,6 @@ final class GuardAppStore {
 
     init() {
         self.config = settingsStore.load()
-        startClockTicker()
         startFallbackPoll()
         if config.isConfigured {
             Task { await refreshAll() }
@@ -82,10 +81,22 @@ final class GuardAppStore {
     func onForeground() {
         guard config.isConfigured else { return }
         sseBackoffSec = 2.0
+        startFallbackPoll()
+        syncClockTicker(for: status)
         if !sseConnected {
             reconnectSSE()
         }
         Task { await refreshAll() }
+    }
+
+    func onBackground() {
+        clockTask?.cancel()
+        clockTask = nil
+        fallbackPollTask?.cancel()
+        fallbackPollTask = nil
+        sseTask?.cancel()
+        sseTask = nil
+        sseConnected = false
     }
 
     func saveConfig(_ next: ServerConfig, reconnect: Bool = false) {
@@ -147,8 +158,14 @@ final class GuardAppStore {
         }
     }
 
-    private func startClockTicker() {
-        clockTask?.cancel()
+    private func syncClockTicker(for next: GuardStatus) {
+        let needsTick = next.armState == .arming || next.effectiveAlarmState == .prealarming
+        if !needsTick {
+            clockTask?.cancel()
+            clockTask = nil
+            return
+        }
+        guard clockTask == nil else { return }
         clockTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
@@ -161,7 +178,7 @@ final class GuardAppStore {
         fallbackPollTask?.cancel()
         fallbackPollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(20))
                 guard let self else { return }
                 if self.config.isConfigured && !self.sseConnected {
                     await self.refreshAll()
@@ -188,6 +205,7 @@ final class GuardAppStore {
         lastAcPresent = next.power.acPresent
         lastOnline = next.online
         status = next
+        syncClockTicker(for: next)
         motionTestActive = next.installationMode == "PIR_TEST"
         if next.effectiveAlarmState == .notAlarming {
             activeAlarmBanner = nil

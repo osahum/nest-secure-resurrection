@@ -45,8 +45,9 @@ class GuardApiClient {
 
     private val sseClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(25, TimeUnit.SECONDS)
+        // Server emits SSE keepalive comments every ~50s; a 120s read timeout detects
+        // silently dropped sockets without waking the radio every 25s via HTTP/2 pings.
+        .readTimeout(120, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -341,12 +342,14 @@ class GuardApiClient {
 
     fun openEventStream(
         cfg: ServerConfig,
+        monitorMode: Boolean = false,
         onState: (GuardStatus) -> Unit,
         onAlarm: (AlarmPayload) -> Unit,
         onArmChange: (GuardStatus) -> Unit,
         onConnectionChanged: (Boolean, String?) -> Unit,
     ): EventSource {
-        val req = authedBuilder(cfg, "/api/v1/events")
+        val streamPath = if (monitorMode) "/api/v1/events?mode=monitor" else "/api/v1/events"
+        val req = authedBuilder(cfg, streamPath)
             .header("Accept", "text/event-stream")
             .get()
             .build()

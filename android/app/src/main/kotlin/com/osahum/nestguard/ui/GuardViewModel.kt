@@ -19,6 +19,7 @@ import com.osahum.nestguard.data.NestTagScanResult
 import com.osahum.nestguard.data.ServerConfig
 import com.osahum.nestguard.data.SettingsPrefs
 import com.osahum.nestguard.model.AlarmPayload
+import com.osahum.nestguard.model.AlarmState
 import com.osahum.nestguard.model.ArmMode
 import com.osahum.nestguard.model.ArmState
 import com.osahum.nestguard.model.DetectSensor
@@ -93,12 +94,14 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
 
     private var eventSource: EventSource? = null
     private var sseReconnectJob: Job? = null
+    private var clockJob: Job? = null
+    private var safetyNetJob: Job? = null
+    private var isForeground: Boolean = true
     private var sseBackoffMs = 2000L
     private var lastStateSignature: String? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
-        startClockTicker()
         val cfg = _uiState.value.config
         if (cfg.isConfigured) {
             refreshAll()
@@ -111,10 +114,31 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Called when the app returns to the foreground: reality first, no waiting. */
     fun onAppForegrounded() {
+        isForeground = true
+        syncClockTicker(_uiState.value.status)
         if (!_uiState.value.config.isConfigured) return
         sseBackoffMs = 2000L
+        startSafetyNetSync()
         if (!_uiState.value.sseConnected) reconnectSse()
         refreshAll()
+    }
+
+    /**
+     * Called when the app leaves the foreground (ON_STOP): close the duplicate UI SSE stream,
+     * pause the fallback poller and countdown clock so standby battery drain stays minimal.
+     * GuardMonitorService remains the single lean background listener for alerts.
+     */
+    fun onAppBackgrounded() {
+        isForeground = false
+        clockJob?.cancel()
+        clockJob = null
+        safetyNetJob?.cancel()
+        safetyNetJob = null
+        sseReconnectJob?.cancel()
+        sseReconnectJob = null
+        eventSource?.cancel()
+        eventSource = null
+        _uiState.update { it.copy(sseConnected = false) }
     }
 
     /** Opening a tab quietly makes sure its data is fresh; cached content stays on screen. */
@@ -134,13 +158,15 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Fallback only: while the live stream is down, poll quietly until it is back. */
+    /** Fallback only: while foregrounded and the live stream is down, poll quietly until it is back. */
     private fun startSafetyNetSync() {
-        viewModelScope.launch {
-            while (true) {
-                delay(15_000L)
+        if (!isForeground) return
+        if (safetyNetJob?.isActive == true) return
+        safetyNetJob = viewModelScope.launch {
+            while (isForeground) {
+                delay(20_000L)
                 val cur = _uiState.value
-                if (cur.config.isConfigured && !cur.sseConnected) refreshAll()
+                if (isForeground && cur.config.isConfigured && !cur.sseConnected) refreshAll()
             }
         }
     }
@@ -150,8 +176,8 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
             ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (!_uiState.value.config.isConfigured) return
-                // Wi-Fi <-> mobile handoff: the old stream is dead, reconnect immediately.
+                if (!isForeground || !_uiState.value.config.isConfigured) return
+                // Wi-Fi <-> mobile handoff while foregrounded: reconnect the UI stream right away.
                 viewModelScope.launch {
                     sseBackoffMs = 2000L
                     reconnectSse()
@@ -167,14 +193,16 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun scheduleSseReconnect() {
-        if (!_uiState.value.config.isConfigured) return
+        if (!isForeground || !_uiState.value.config.isConfigured) return
         sseReconnectJob?.cancel()
         val wait = sseBackoffMs
         sseBackoffMs = (sseBackoffMs * 2).coerceAtMost(30_000L)
         sseReconnectJob = viewModelScope.launch {
             delay(wait)
-            reconnectSse()
-            refreshAll()
+            if (isForeground) {
+                reconnectSse()
+                refreshAll()
+            }
         }
     }
 
@@ -189,9 +217,20 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startClockTicker() {
-        viewModelScope.launch {
-            while (true) {
+    /** Run the 1 Hz UI clock ONLY while foregrounded and an exit/entry countdown is active. */
+    private fun syncClockTicker(status: GuardStatus) {
+        val needsTick = isForeground && (
+            status.armState == ArmState.ARMING ||
+                status.effectiveAlarmState == AlarmState.PREALARMING
+            )
+        if (!needsTick) {
+            clockJob?.cancel()
+            clockJob = null
+            return
+        }
+        if (clockJob?.isActive == true) return
+        clockJob = viewModelScope.launch {
+            while (isForeground) {
                 _uiState.update { it.copy(nowMs = System.currentTimeMillis()) }
                 delay(1000L)
             }
@@ -705,7 +744,7 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         val cfg = _uiState.value.config
         sseReconnectJob?.cancel()
         eventSource?.cancel()
-        if (!cfg.isConfigured) return
+        if (!isForeground || !cfg.isConfigured) return
 
         eventSource = api.openEventStream(
             cfg = cfg,
@@ -716,6 +755,7 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
                 val changed = lastStateSignature != null && lastStateSignature != sig
                 lastStateSignature = sig
                 if (changed) refreshHistoryOnly()
+                syncClockTicker(st)
                 _uiState.update { cur ->
                     val connResult = if (cur.connectionTestResult?.startsWith("Saved") == true) {
                         if (st.online) "Connected to your Nest Guard" else "Connected • Nest Guard is offline"

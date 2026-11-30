@@ -25,6 +25,8 @@ struct NestSecureApp: App {
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
                     store.onForeground()
+                } else if newPhase == .background {
+                    store.onBackground()
                 }
             }
         }

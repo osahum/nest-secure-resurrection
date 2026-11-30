@@ -108,6 +108,7 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
     val context = LocalContext.current
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.onAppForegrounded() }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.onAppBackgrounded() }
 
     BackHandler(enabled = subScreen != GuardSubScreen.NONE) {
         subScreen = GuardSubScreen.NONE

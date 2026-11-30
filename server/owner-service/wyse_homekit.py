@@ -682,9 +682,9 @@ class HomeKitBridge:
                     res = self.api.dispatch_guard_command(
                         self.ctx.command_file,
                         self.ctx.command_result_file,
-                        profile_id="0x235a0101",
+                        profile_id="0x235a0303",
                         command_type=1,
-                        schema_version=1,
+                        schema_version=5,
                         args_tlv_hex=args_hex,
                         timeout_s=12.0,
                     )
@@ -693,8 +693,17 @@ class HomeKitBridge:
                     f"detail={res.get('detail') or res.get('error') or ''}",
                     flush=True,
                 )
+                # Always sync live Guard state back to HomeKit (immediately confirms or reverts on failure)
+                try:
+                    self.update_state(self.ctx.get_normalized_status(ingest_history=False))
+                except Exception:
+                    pass
             except Exception as exc:
                 print(f"[wyse-homekit] security command failed: {exc}", flush=True)
+                try:
+                    self.update_state(self.ctx.get_normalized_status(ingest_history=False))
+                except Exception:
+                    pass
 
         threading.Thread(target=_dispatch, name="wyse-homekit-cmd", daemon=True).start()
 

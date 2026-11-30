@@ -47,6 +47,7 @@ RUN mkdir -p /build/openweave-build \
         'CFLAGS=-g -O2 -Wno-error' \
         'CXXFLAGS=-g -O2 -Wno-error' \
         LIBS=-lsqlite3 \
+    && make .local-version \
     && make -j"$(nproc)" -C third_party \
     && make -j"$(nproc)" -C src/lib/support \
     && make -C src/include \

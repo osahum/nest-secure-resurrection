@@ -47,9 +47,9 @@ Unlike Android `.apk` files, iOS requires apps to be code-signed before installi
 
 ### Option 2 — Sideloadly (Fastest 2-Minute Drag-and-Drop on Mac or Windows)
 
-1. Download `NestSecureResurrection.ipa` from **[GitHub Releases](../../releases)** (or GitHub Actions artifacts).
+1. Download `NestSecureResurrection-v1.0.2.ipa` from **[GitHub Releases](../../releases)** (or GitHub Actions artifacts).
 2. Install **[Sideloadly](https://sideloadly.io/)** on Windows or macOS.
-3. Plug your iPhone in via USB, drag `NestSecureResurrection.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
+3. Plug your iPhone in via USB, drag `NestSecureResurrection-v1.0.2.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
 4. On iPhone: **Settings → Privacy & Security → Developer Mode → On**, and **Settings → General → VPN & Device Management → Trust**.
 5. Optional: check **Enable Wi-Fi Sideloading** in Sideloadly so it auto-refreshes every 7 days over home Wi-Fi.
 
@@ -145,7 +145,7 @@ Look for the startup log line showing your auto-generated 8-digit pairing PIN:
 
 You can pair in two easy ways:
 
-- **Via the Nest Guard iOS app:** Open **Settings → Apple HomeKit Bridge** — it displays a live **scannable HomeKit QR code**, copyable 8-digit setup code, and the full list of bridged accessories.
+- **Via the Nest Guard iOS app or Web Setup Portal (`/setup`):** Open **Settings → Apple HomeKit Bridge** in the iOS app (or open `http://<HOME_SERVER_IP>:8420/setup` in any browser) — both display a live **scannable HomeKit QR code**, copyable 8-digit setup code, and the bridged accessory list.
 - **Directly in the Apple Home app (no iOS app needed!):**
   1. Open Apple's built-in **Home** app on your iPhone (on the same Wi-Fi LAN as your server).
   2. Tap **`+` → Add Accessory → More options…**.

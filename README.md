@@ -110,7 +110,7 @@ Here is why we could revive the security system cleanly, but hit a hard wall on 
 | **Network exposure** | Weave stays **LAN-only** | Weave ports `11095–11097` open publicly *(protected by mutual CASE certs + Guard node-ID allowlist)* |
 
 ### 3. Remote Phone Access (If Using Mode A: Home Server)
-On your home Wi-Fi, the Android app connects directly to `http://<HOME_SERVER_IP>:8420`. To reach a **Home Server** while away from home, pick **one** of these methods (full step-by-step configs in **[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md)**):
+On your home Wi-Fi, the Android and iOS apps connect directly to `http://<HOME_SERVER_IP>:8420`. To reach a **Home Server** while away from home, pick **one** of these methods (full step-by-step configs in **[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md)**):
 
 | Option | Cost | Works behind CGNAT? | Open Router Ports? | Difficulty |
 | --- | --- | --- | --- | --- |
@@ -126,7 +126,7 @@ On your home Wi-Fi, the Android app connects directly to `http://<HOME_SERVER_IP
 
 ## Quick Start
 
-> **Where pairing happens:** First-time **Nest Guard** setup (BLE Wi-Fi + Fabric creation + server enrollment) is done once from the command line using the scripts below. After Nest Guard is online, pairing **Nest Detect** sensors and tapping **Nest Tags (NFC)** can be done directly inside the Android app.
+> **Where pairing happens:** First-time **Nest Guard** setup (BLE Wi-Fi + Fabric creation + server enrollment) is done once from the command line using the scripts below. After Nest Guard is online, pairing **Nest Detect** sensors can be done directly inside the **Android or iOS app** (or the built-in `/setup` Web Setup Portal), and tapping **Nest Tags (NFC)** can be done directly in the Android app.
 
 ### Step 0 — First-Time BLE Wi-Fi & Fabric Setup *(Factory-Reset Nest Guard)*
 If your Nest Guard is freshly factory-reset (not on your Wi-Fi yet), run the cross-platform BLE tool on any Linux machine or Mac near Guard:
@@ -163,7 +163,7 @@ The interactive script lets you choose **Mode 1 (Home LAN Server)** or **Mode 2 
 ### Step 4 — Enroll Your Nest Guard & Nest Detects
 - **Mode A (Home LAN Server):** Run `guard_enroll.py` on the home server (see **[docs/SETUP.md](docs/SETUP.md#step-4--enroll-your-nest-guard)**).
 - **Mode B (Direct Cloud VPS):** Issue a one-time pairing token on the VPS, copy `service-config.weave` + the token to a laptop near Nest Guard, and run `guard_ble_provision.py --register-service ...` over BLE once. Nest Guard will then connect outbound directly to your VPS!
-- **Nest Detects & Nest Tags:** Pair directly inside the Android app once Nest Guard is online (or via `detect_enroll.py`).
+- **Nest Detects & Nest Tags:** Pair Nest Detects directly inside the Android/iOS app or the `/setup` Web Setup Portal once Nest Guard is online (or via `detect_enroll.py`), and enroll Nest Tags via NFC on Android.
 
 ### Step 5 — Connect the Android or iOS App (1-Scan QR!)
 1. Install the Android `.apk` (or iOS `.ipa` via SideStore / Sideloadly — see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**).

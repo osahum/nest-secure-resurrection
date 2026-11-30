@@ -2,7 +2,7 @@
 
 > **NO WARRANTY. NO SUPPORT. NO LIABILITY. USE ENTIRELY AT YOUR OWN RISK.**
 
-By downloading, building, installing, or using any part of **Nest Secure Resurrection** (the server software, OpenWeave patches, scripts, configuration templates, documentation, or Android application), you acknowledge and agree to all of the following:
+By downloading, building, installing, or using any part of **Nest Secure Resurrection** (the server software, OpenWeave patches, scripts, configuration templates, documentation, Android or iOS applications, or Apple HomeKit bridge), you acknowledge and agree to all of the following:
 
 ## 1. Not a Certified Security or Life-Safety System
 - This is an **unofficial, experimental, community open-source project**.

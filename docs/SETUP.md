@@ -187,7 +187,7 @@ curl -s -H "Authorization: Bearer ${TOKEN}" http://127.0.0.1:8420/api/v1/status 
 
 ## Step 5 — Pair Nest Detect Sensors (Optional)
 
-**Easiest:** Pair Nest Detects directly from the **Android app** (*Devices → Add a Nest Detect*) once Nest Guard is online.
+**Easiest:** Pair Nest Detects directly from the **Android or iOS app** (*Devices → Add a Nest Detect*) or from your server's built-in **Web Setup Portal** (`/setup`) once Nest Guard is online.
 
 Or from the command line on your server (runs inside the gateway container's tunnel namespace):
 
@@ -209,8 +209,8 @@ Or from the command line on your server (runs inside the gateway container's tun
 - **Android:** Download `NestSecureResurrection-v1.0.2.apk` from the **[GitHub Releases](../../releases)** page and install it on your phone (enable *Install unknown apps* if prompted).
 - **iPhone / iPad:** Download `NestSecureResurrection-v1.0.2.ipa` from **[GitHub Releases](../../releases)** and install it for free using **SideStore**, **Sideloadly**, or **AltStore** — or pair directly with **Apple Home** using the built-in local HomeKit bridge. See **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md)** for full instructions.
 
-### Option B: Build the APK Yourself from Source
-Requires **JDK 21** and the **Android SDK (API 36)**:
+### Option B: Build from Source (Android / iOS)
+- **Android** — requires **JDK 21** and the **Android SDK (API 36)**:
 ```bash
 cd android
 # Create local.properties pointing to your Android SDK
@@ -219,6 +219,13 @@ echo "sdk.dir=/path/to/your/Android/sdk" > local.properties
 # APK output: android/app/build/outputs/apk/debug/app-debug.apk
 ```
 *(Optional: if you want your personal build to pre-fill your own server URL/token, you may add `nestguard.defaultUrl=...` and `nestguard.defaultToken=...` in your local gitignored `android/local.properties`.)*
+
+- **iOS** — requires macOS with **Xcode 15/16+** (see **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md#option-3--build--run-directly-from-xcode-macos)**):
+```bash
+cd ios
+./build_ipa.sh --ipa
+# IPA output: ios/build/NestSecureResurrection.ipa
+```
 
 ### Connect the App to Your Home Server (Easiest: 1-Scan QR Code!)
 

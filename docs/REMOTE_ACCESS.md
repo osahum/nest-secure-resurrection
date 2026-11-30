@@ -1,6 +1,6 @@
 # Remote Access & Cloud VPS Guide
 
-You have **two completely different ways** to make your Nest Secure Resurrection setup reachable from your Android phone anywhere in the world:
+You have **two completely different ways** to make your Nest Secure Resurrection setup reachable from your **Android or iOS phone** anywhere in the world:
 
 1. **Run the entire server directly on a Cloud VPS** (zero home server hardware needed — Nest Guard connects outbound to your VPS over the internet, just like it originally connected to Google's cloud).
 2. **Run the server at home on your LAN** (100% private Weave traffic, works locally if ISP drops) and add a secure remote-access path for your phone away from home.
@@ -19,7 +19,7 @@ Because `service-config.weave` tells Nest Guard which Directory host & port to c
 ```text
 [Nest Guard on Home Wi-Fi] ──Outbound TCP 11095-11097──▶ [Cloud VPS (Docker OpenWeave + API + Caddy HTTPS)]
                                                                                 ▲
-[Android App Anywhere] ────────────────────HTTPS (443)──────────────────────────┘
+[Android / iOS App Anywhere] ──────────────HTTPS (443)──────────────────────────┘
 ```
 
 #### Direct Cloud VPS Setup Steps
@@ -52,7 +52,7 @@ Because `service-config.weave` tells Nest Guard which Directory host & port to c
      --pairing-token pairing-token.txt \
      --account-id my-home
    ```
-6. Nest Guard immediately connects outbound to your VPS! Pair any Nest Detects directly from the Android app (`detect_enroll.py` runs over Guard's Weave Tunnel automatically).
+6. Nest Guard immediately connects outbound to your VPS! Pair any Nest Detects directly from the Android or iOS app (or the `/setup` Web Setup Portal — `detect_enroll.py` runs over Guard's Weave Tunnel automatically).
 
 **Trade-offs of Direct Cloud VPS:**
 - **Pros:** Zero home server box, no home router port-forwarding, works behind CGNAT, instant public HTTPS for your phone.
@@ -62,7 +62,9 @@ Because `service-config.weave` tells Nest Guard which Directory host & port to c
 
 ## Reaching a Local Home Server Away from Home (Mode A)
 
-If you prefer running the server **at home on your LAN** (zero Weave ports exposed to the internet, \$0/mo, stays live on LAN even if your ISP drops), pick **one** of these four ways to connect your Android phone remotely:
+If you prefer running the server **at home on your LAN** (zero Weave ports exposed to the internet, \$0/mo, stays live on LAN even if your ISP drops), pick **one** of these ways to connect your **Android or iOS phone** remotely:
+
+> **Apple HomeKit note:** If you use the local **Apple HomeKit** bridge and have an **Apple TV** or **HomePod / HomePod mini** on your home Wi-Fi, remote access and Critical Alarm alerts inside Apple's **Home** app work automatically over iCloud — no VPN or reverse proxy required. Without an Apple Home Hub, use one of the options below with our native **iOS** or **Android** app.
 
 ### Option 1: Tailscale VPN (Recommended — Easiest & Safest)
 **Best for:** Almost everyone. Zero open router ports, works behind CGNAT, end-to-end WireGuard encryption, free for personal use.
@@ -74,10 +76,12 @@ If you prefer running the server **at home on your LAN** (zero Weave ports expos
    sudo tailscale up
    tailscale ip -4   # prints a 100.x.y.z address
    ```
-3. Install the **Tailscale** app on your **Android phone** and sign in to the same account.
-4. In the Android app → **Settings → Home Hub connection**:
-   - **Server address:** `http://100.x.y.z:8420`
-   - **Access key:** your API Bearer Token.
+3. Install the **Tailscale** app on your **Android phone or iPhone** and sign in to the same account.
+4. Generate a 1-scan QR with your Tailscale IP (or enter it manually in **Settings**):
+   ```bash
+   sudo python3 /opt/nest-guard-owner-service/nsr_pair_qr.py --url http://100.x.y.z:8420
+   ```
+   Scan the QR in the Android or iOS app (or enter **Server address:** `http://100.x.y.z:8420` and your **Access key** manually).
 
 ---
 
@@ -89,7 +93,7 @@ If you prefer running the server **at home on your LAN** (zero Weave ports expos
 3. Add a **Public Hostname** route:
    - **Domain:** `alarm.yourdomain.com`
    - **Service:** `HTTP` → `127.0.0.1:8420`
-4. Enter `https://alarm.yourdomain.com` + your API Bearer Token in the Android app.
+4. Run `sudo python3 /opt/nest-guard-owner-service/nsr_pair_qr.py --url https://alarm.yourdomain.com` and scan the QR in your Android or iOS app (or enter `https://alarm.yourdomain.com` + your API Bearer Token manually).
 
 ---
 

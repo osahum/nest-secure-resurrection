@@ -26,9 +26,11 @@ Three hardened Docker containers run the compiled `owner-service-v2` binary on t
 A lightweight, dependency-free Python `ThreadingHTTPServer` managed by `systemd` (`nest-guard-api.service`):
 - **Authentication:** Constant-time Bearer token validation (`api-token`, 256-bit random hex, `chmod 600`).
 - **Live State Decoding:** Parses raw WDM notifications (`guard-wdm-state.json` & `detects-wdm-state.json`) into clean normalized JSON (`/api/v1/status`).
-- **Real-Time Push (SSE):** Streams state updates over `/api/v1/events` so the Android app reacts immediately to door/window openings, motion, countdowns, and alarms.
+- **Real-Time Push (SSE):** Streams state updates over `/api/v1/events` so the Android and iOS apps react immediately to door/window openings, motion, countdowns, and alarms.
 - **Persistent Event History:** Deduplicates and indexes security, door/window, motion, and device-health events into `guard-history.sqlite`.
 - **Command Bridge:** Writes signed/validated command requests (arm, disarm, user passcodes, NFC tags, Guard options, Detect settings, sensor test mode) to `wyse-owner-gateway` and awaits WDM status responses.
+- **Built-In Web Setup Portal & QR Pairing (`wyse_setup_ui.py` & `nsr_pair_qr.py`):** Zero-dependency pure-Python ISO QR encoder (`nsr://connect?...`) and browser dashboard at `GET /setup` for 1-scan mobile app pairing, live Guard health checks, browser Nest Detect pairing, and Apple HomeKit QR viewing.
+- **Optional Local Apple HomeKit Bridge (`wyse_homekit.py`):** Opt-in (`NSR_HOMEKIT_ENABLED=1`) `HAP-python` bridge exposing Nest Guard (`SecuritySystem` + `MotionSensor` + `BatteryService`) and each Nest Detect (`ContactSensor` + `MotionSensor` + `BatteryService`) natively to Apple Home & Siri over local LAN mDNS (`_hap._tcp`).
 
 ### 4. CR123A Battery Degradation Detection
 Nest Detect's stock `BatteryPowerSourceTrait` (`0x0000001c`) often continues reporting `NOMINAL` even when an aging CR123A lithium cell's internal resistance (ESR) climbs above `1 Ω` — causing voltage sag during Thread/Weave radio transmissions that can trigger phantom PIR motion events.
@@ -40,11 +42,14 @@ Nest Detect's stock `BatteryPowerSourceTrait` (`0x0000001c`) often continues rep
 
 Cells are classified as `OK`, `DEGRADED` (`≥ 0.85 Ω` or `< 2.85 V`), `LOW`, or `CRITICAL` (`≥ 1.50 Ω` or `< 2.60 V`), surfaced as health alerts and 24h-deduplicated history events, and automatically cleared when the sensor emits a cold-boot event (`0x235a0501`, type `2`) after a battery swap.
 
-### 5. Native Android App (`android/`)
-Built with **Kotlin**, **Jetpack Compose (Material 3)**, **OkHttp + OkHttp-SSE**, and **Kotlinx Serialization**:
-- Zero hardcoded server URLs, tokens, or cloud analytics.
-- Supports direct NFC reading of physical **Nest Tags** (`ISO-DEP` / `NestAuth` applet) for local enrollment.
-- Foreground background monitor service keeps SSE connected for alarm and pre-alarm notifications.
+### 5. Native Android & iOS Apps (`android/` & `ios/`)
+- **Android (`android/`):** Built with **Kotlin**, **Jetpack Compose (Material 3)**, **OkHttp + OkHttp-SSE**, **Kotlinx Serialization**, and offline **ZXing** QR scanning (zero Google Play Services required).
+  - Encrypts API tokens at rest via **Android Keystore (AES-256-GCM)** and enforces HTTPS for non-private hosts.
+  - Supports direct NFC reading of physical **Nest Tags** (`ISO-DEP` / `NestAuth` applet) for local enrollment.
+  - Foreground background monitor service keeps SSE connected for alarm and pre-alarm notifications.
+- **iOS (`ios/` + `NestGuardCore` Swift package):** Built with **Swift** and **SwiftUI** (iOS 17+), polished for both full-size and compact iPhone SE (`375×667 pt`) screens.
+  - Encrypts API tokens in the **iOS Keychain**, includes a native **AVFoundation** camera QR scanner for 1-scan server pairing, a built-in Apple HomeKit pairing QR screen, and unsigned `.ipa` CI builds for SideStore / Sideloadly / AltStore.
+- Zero hardcoded server URLs, tokens, or cloud analytics on either platform.
 
 ### 6. Why Onboard Google Assistant Cannot Be Revived Locally (Without Firmware Modification)
 During reverse-engineering and live testing on stock firmware (`1.4-7`), we verified the exact boundary between Nest Guard's security stack and its onboard Google Assistant daemon (`nlassistant` / `libassistant.so`):

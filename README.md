@@ -30,12 +30,13 @@ Here is why that is possible:
                                     ▼
              [Your Home Linux Server (same LAN as Nest Guard)]
              ├── Docker: Directory + Pairing + Gateway (OpenWeave)
-             └── systemd: Local REST + SSE API (port 8420)
+             └── systemd: Local REST/SSE API + Web Setup Portal (:8420)
+                          + Optional Local Apple HomeKit Bridge (:51826)
                                     │
                   Your Choice of Secure Remote Access
              (Tailscale VPN / Cloudflare Tunnel / Reverse Proxy / VPS)
                                     ▼
-                     [Android App on Your Phone]
+             [Android App · iOS App · Apple Home (HomeKit)]
 ```
 
 ---
@@ -138,13 +139,16 @@ python3 -m venv .venv
 ```
 It discovers Nest Guard over BLE (`0xFEAF`), authenticates via PASE with your 6-character Entry Key, creates a local Weave Fabric if needed, joins your home Wi-Fi, and prints your exact `NSR_GUARD_NODE_ID` and `NSR_FABRIC_ID`. *(Full details in **[docs/SETUP.md](docs/SETUP.md#step-0--first-time-setup-for-a-factory-reset-nest-guard-ble-wi-fi--fabric)**.)*
 
-### Step 1 — Download the Server & Android App
-- **Easiest:** Grab the pre-built Android APK (`NestSecureResurrection-v1.0.1.apk`) from the **[Releases](../../releases)** page, and clone this repo on your Linux home server:
+### Step 1 — Download the Server & Mobile Apps (Android / iOS)
+- **Easiest:** Grab the pre-built mobile apps from the **[Releases](../../releases)** page:
+  - **Android:** `NestSecureResurrection-v1.0.2.apk`
+  - **iOS:** `NestSecureResurrection-v1.0.2.ipa` *(install free via SideStore, Sideloadly, or AltStore — see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**)*
+- Clone this repo on your Linux home server:
   ```bash
   git clone https://github.com/osahum/nest-secure-resurrection.git
   cd nest-secure-resurrection
   ```
-- *(Or build the Android APK yourself from `android/` using Android Studio or `./gradlew assembleDebug`.)*
+- *(Or build the Android APK yourself from `android/` using `./gradlew assembleDebug`, or the iOS app from `ios/` using Xcode.)*
 
 ### Step 2 — Networking Prep
 - **Mode A (Home LAN Server):** Add 2 secondary static LAN IPs on your server (e.g. `192.168.1.50`, `.51`, `.52`). See **[docs/SETUP.md](docs/SETUP.md#step-1--assign-3-static-lan-ips-mode-a-home-server-only)**.

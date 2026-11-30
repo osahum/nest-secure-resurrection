@@ -29,7 +29,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.osahum.nestguard
         PRODUCT_NAME: "Nest Guard"
-        MARKETING_VERSION: "1.1.0"
+        MARKETING_VERSION: "1.0.2"
         CURRENT_PROJECT_VERSION: "3"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"

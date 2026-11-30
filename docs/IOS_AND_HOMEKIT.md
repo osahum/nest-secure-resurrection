@@ -29,7 +29,7 @@ Unlike Android `.apk` files, iOS requires apps to be code-signed before installi
 
 **SideStore** lets you install the pre-built `NestSecureResurrection.ipa` using your free Apple ID and automatically refreshes the 7-day signature right on your iPhone over Wi-Fi (no computer required after first-time setup).
 
-1. **Download `NestSecureResurrection.ipa`:**
+1. **Download `NestSecureResurrection-v1.0.2.ipa`:**
    - Grab the latest `.ipa` from the **[GitHub Releases](../../releases)** page (or from the **Actions → Build iOS App & Core Tests** artifacts tab).
 2. **Install SideStore once** following the official quickstart at [sidestore.io](https://sidestore.io/) (takes ~5 minutes on Windows, macOS, or Linux).
 3. **Install Nest Guard on iPhone:**
@@ -88,7 +88,7 @@ Nest Secure Resurrection includes a **100% local Apple HomeKit (HAP) bridge** (`
 - **Native Apple ecosystem support:**
   - **Apple Home app** on iPhone, iPad, Mac, and Apple Watch
   - **Siri:** *"Hey Siri, arm Nest Guard away"*, *"Hey Siri, is the Front Door closed?"*
-  - **Remote access & Critical Alarm notifications away from home:** Automatic if you have an **Apple TV** or **HomePod / HomePod mini** acting as an Apple Home Hub!
+  - **Remote access & Critical Alarm notifications away from home:** Automatic if you have an **Apple TV** or **HomePod / HomePod mini** acting as an Apple Home Hub on your home Wi-Fi! *(Without an Apple Home Hub, Apple HomeKit works on your local Wi-Fi only — use our native iOS Nest Guard app over Tailscale / Cloudflare Tunnel / HTTPS reverse proxy for remote access without an Apple TV or HomePod.)*
   - **HomeKit Automations:** Turn on porch lights when Front Door opens, turn off lights when Guard arms Away, etc.
 
 ### What Gets Exposed in Apple Home

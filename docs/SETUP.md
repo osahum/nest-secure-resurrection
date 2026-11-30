@@ -203,11 +203,11 @@ Or from the command line on your server (runs inside the gateway container's tun
 
 ---
 
-## Step 6 — Install & Configure the Android App
+## Step 6 — Install & Configure the Android or iOS App
 
-### Option A: Download Pre-Built APK
-1. Download `NestSecureResurrection-v1.0.1.apk` from the **[GitHub Releases](../../releases)** page onto your Android phone.
-2. Install the APK (enable *Install unknown apps* for your browser/file manager if prompted).
+### Option A: Download Pre-Built Releases (Android APK / iOS IPA)
+- **Android:** Download `NestSecureResurrection-v1.0.2.apk` from the **[GitHub Releases](../../releases)** page and install it on your phone (enable *Install unknown apps* if prompted).
+- **iPhone / iPad:** Download `NestSecureResurrection-v1.0.2.ipa` from **[GitHub Releases](../../releases)** and install it for free using **SideStore**, **Sideloadly**, or **AltStore** — or pair directly with **Apple Home** using the built-in local HomeKit bridge. See **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md)** for full instructions.
 
 ### Option B: Build the APK Yourself from Source
 Requires **JDK 21** and the **Android SDK (API 36)**:

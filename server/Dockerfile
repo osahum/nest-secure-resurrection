@@ -32,6 +32,7 @@ COPY owner-service/wyse_owner_service_v2.cpp owner-service/wyse_owner_service_v2
 
 RUN cd /build/openweave-src \
     && git apply /build/openweave-core.patch \
+    && python3 -c 'from pathlib import Path; p = Path("src/test-apps/Makefile.am"); s = p.read_text(); assert "GuardEnrollment.cpp" in s; p.write_text(s.replace("GuardEnrollment.cpp", "MockTunnelServer.cpp " + chr(92) + chr(10) + "                                           GuardEnrollment.cpp", 1))' \
     && ./bootstrap
 
 # 3. Configure and build third-party libs (vendored OpenSSL), OpenWeave, weave CLI, Python WeaveDeviceMgr, and owner-service-v2
@@ -58,7 +59,13 @@ RUN mkdir -p /build/openweave-build \
     && make -j"$(nproc)" -C src/lib \
     && make -j"$(nproc)" -C src/tools/weave \
     && make -j"$(nproc)" -C src/device-manager/python \
-    && make -j"$(nproc)" -C src/test-apps mock-device \
+    && make -j"$(nproc)" -C src/test-apps \
+        libWeaveTestCommon.a \
+        libMockBlePlatformDelegate.a \
+        libMockBleApplicationDelegate.a \
+        mock_device-MockTunnelServer.o \
+        mock_device-MockPairingServer.o \
+        mock_device-GuardEnrollment.o \
     && make -C src/test-apps -f Makefile -f /build/owner-service/wyse_owner_service_v2.mk CHECK_DIR=/build/owner-service owner-service-v2
 
 # 4. Lean runtime image

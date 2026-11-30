@@ -48,10 +48,16 @@ RUN mkdir -p /build/openweave-build \
         'CXXFLAGS=-g -O2 -Wno-error' \
         LIBS=-lsqlite3 \
     && make -j"$(nproc)" -C third_party \
+    && make -j"$(nproc)" -C src/lib/support \
+    && make -C src/include \
+    && make -j"$(nproc)" -C src/warm \
+    && make -j"$(nproc)" -C src/ble \
+    && make -j"$(nproc)" -C src/system \
+    && make -j"$(nproc)" -C src/inet \
     && make -j"$(nproc)" -C src/lib \
     && make -j"$(nproc)" -C src/tools/weave \
-    && make -j"$(nproc)" -C src/device-manager \
-    && make -j"$(nproc)" -C src/test-apps mock_device-MockTunnelServer.o mock_device-MockPairingServer.o mock_device-GuardEnrollment.o \
+    && make -j"$(nproc)" -C src/device-manager/python \
+    && make -j"$(nproc)" -C src/test-apps mock-device \
     && make -C src/test-apps -f Makefile -f /build/owner-service/wyse_owner_service_v2.mk CHECK_DIR=/build/owner-service owner-service-v2
 
 # 4. Lean runtime image

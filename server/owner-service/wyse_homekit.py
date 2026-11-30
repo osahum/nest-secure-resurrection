@@ -67,8 +67,8 @@ try:
     from pyhap.accessory import Accessory, Bridge  # type: ignore
     from pyhap.accessory_driver import AccessoryDriver  # type: ignore
     from pyhap.const import (  # type: ignore
+        CATEGORY_ALARM_SYSTEM,
         CATEGORY_BRIDGE,
-        CATEGORY_SECURITY_SYSTEM,
         CATEGORY_SENSOR,
     )
 
@@ -78,7 +78,7 @@ except Exception:
     Bridge = object  # type: ignore
     AccessoryDriver = None  # type: ignore
     CATEGORY_BRIDGE = 2
-    CATEGORY_SECURITY_SYSTEM = 11
+    CATEGORY_ALARM_SYSTEM = 11
     CATEGORY_SENSOR = 10
     HAP_AVAILABLE = False
 
@@ -300,7 +300,7 @@ if HAP_AVAILABLE:
     class NestGuardHomeKitAccessory(Accessory):  # type: ignore[misc]
         """HomeKit SecuritySystem + MotionSensor + BatteryService for Nest Guard."""
 
-        category = CATEGORY_SECURITY_SYSTEM
+        category = CATEGORY_ALARM_SYSTEM
 
         def __init__(self, driver: Any, display_name: str, aid: int, on_target_state: Any, initial: dict[str, Any]):
             super().__init__(driver, display_name, aid=aid)
@@ -548,6 +548,12 @@ class HomeKitBridge:
                     persist_file=str(self.state_file),
                     pincode=self.setup_code.encode("ascii"),
                 )
+                # Sync HAP-python's in-memory setup_id with our persisted setup_id so the
+                # Bonjour `sh=` TXT record matches `setup_uri` (`X-HM://...`) for QR pairing.
+                try:
+                    driver.state.setup_id = self.setup_id
+                except Exception:
+                    pass
                 # Ensure persisted state file uses owner-only permissions
                 if self.state_file.exists():
                     try:

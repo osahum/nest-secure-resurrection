@@ -7,10 +7,11 @@ struct SettingsView: View {
     @State private var baseUrlDraft = ""
     @State private var tokenDraft = ""
     @State private var homeNameDraft = "Home"
+    @State private var revealToken = false
+    @State private var showQRScanner = false
     @State private var showAddContact = false
     @State private var newContactName = ""
     @State private var newContactPhone = ""
-    @State private var showTimezonePicker = false
 
     private let commonTimezones = [
         "UTC",
@@ -20,6 +21,7 @@ struct SettingsView: View {
         "America/Los_Angeles",
         "Europe/London",
         "Europe/Berlin",
+        "Asia/Amman",
         "Asia/Riyadh",
         "Asia/Dubai",
         "Asia/Tokyo",
@@ -30,41 +32,83 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    Button {
+                        showQRScanner = true
+                    } label: {
+                        Label("Scan Server QR Code", systemImage: "qrcode.viewfinder")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14))
+
                     TextField("Server URL (e.g. http://192.168.1.50:8420)", text: $baseUrlDraft)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .font(.subheadline)
 
-                    SecureField("API Bearer Token", text: $tokenDraft)
+                    HStack(spacing: 8) {
+                        Group {
+                            if revealToken {
+                                TextField("API Bearer Token", text: $tokenDraft)
+                            } else {
+                                SecureField("API Bearer Token", text: $tokenDraft)
+                            }
+                        }
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .font(.subheadline)
+
+                        Button {
+                            revealToken.toggle()
+                        } label: {
+                            Image(systemName: revealToken ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            if let clip = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines), !clip.isEmpty {
+                                tokenDraft = clip
+                                Haptics.tap()
+                            }
+                        } label: {
+                            Image(systemName: "doc.on.clipboard")
+                                .foregroundStyle(.tint)
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     TextField("Home Name", text: $homeNameDraft)
+                        .font(.subheadline)
 
-                    HStack {
-                        Button("Save & Connect") {
-                            var next = store.config
-                            next.baseUrl = baseUrlDraft
-                            next.apiToken = tokenDraft
-                            next.homeName = homeNameDraft
-                            store.saveConfig(next, reconnect: true)
-                            Haptics.success()
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Spacer()
-
-                        Button("Test") {
-                            var next = store.config
-                            next.baseUrl = baseUrlDraft
-                            next.apiToken = tokenDraft
-                            next.homeName = homeNameDraft
-                            store.saveConfig(next, reconnect: false)
-                            Task { await store.testConnection() }
-                        }
-                        .buttonStyle(.bordered)
+                    Button {
+                        var next = store.config
+                        next.baseUrl = baseUrlDraft
+                        next.apiToken = tokenDraft
+                        next.homeName = homeNameDraft
+                        store.saveConfig(next, reconnect: true)
+                        Haptics.success()
+                    } label: {
+                        Text("Save & Connect")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                     }
-                    .padding(.vertical, 4)
+
+                    Button {
+                        var next = store.config
+                        next.baseUrl = baseUrlDraft
+                        next.apiToken = tokenDraft
+                        next.homeName = homeNameDraft
+                        store.saveConfig(next, reconnect: false)
+                        Task { await store.testConnection() }
+                    } label: {
+                        Text("Test Connection")
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity)
+                    }
 
                     if let result = store.connectionTestResult, !result.isEmpty {
                         Text(result)
@@ -74,7 +118,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Server Connection")
                 } footer: {
-                    Text("Your API token is stored securely in the iOS Keychain. HTTP is allowed on private LAN / Tailscale networks; public hostnames require HTTPS.")
+                    Text("Scan the QR code from setup.sh or your server's /setup web portal. Your token is encrypted in the iOS Keychain.")
                 }
 
                 Section("Apple Home Integration") {
@@ -135,7 +179,7 @@ struct SettingsView: View {
                     ForEach(store.config.emergencyContacts) { contact in
                         HStack {
                             VStack(alignment: .leading) {
-                                Text(contact.name).font(.headline)
+                                Text(contact.name).font(.subheadline.weight(.semibold))
                                 Text(contact.phone).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -165,12 +209,25 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 baseUrlDraft = store.config.baseUrl
                 tokenDraft = store.config.apiToken
                 homeNameDraft = store.config.homeName
                 if store.config.isConfigured {
                     Task { await store.refreshHomeKitStatus() }
+                }
+            }
+            .sheet(isPresented: $showQRScanner) {
+                QRScannerSheet { payload in
+                    baseUrlDraft = payload.baseUrl
+                    tokenDraft = payload.apiToken
+                    homeNameDraft = payload.homeName
+                    var next = store.config
+                    next.baseUrl = payload.baseUrl
+                    next.apiToken = payload.apiToken
+                    next.homeName = payload.homeName
+                    store.saveConfig(next, reconnect: true)
                 }
             }
             .alert("Add Emergency Contact", isPresented: $showAddContact) {

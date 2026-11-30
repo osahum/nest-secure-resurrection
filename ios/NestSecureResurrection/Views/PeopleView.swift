@@ -178,15 +178,16 @@ private struct UserEditorSheet: View {
                     .pickerStyle(.segmented)
 
                     if scheduleMode == "scheduled" {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 4) {
                             ForEach(dayChoices, id: \.0) { day in
                                 let active = selectedDays.contains(day.0)
                                 Button {
                                     if active { selectedDays.remove(day.0) } else { selectedDays.insert(day.0) }
                                 } label: {
                                     Text(day.1)
-                                        .font(.caption.bold())
-                                        .frame(width: 34, height: 34)
+                                        .font(.caption2.bold())
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 32)
                                         .background(active ? Color.accentColor : Color(.secondarySystemFill))
                                         .foregroundStyle(active ? .white : .primary)
                                         .clipShape(Circle())

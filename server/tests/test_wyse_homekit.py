@@ -173,6 +173,29 @@ class HomeKitBridgeTests(unittest.TestCase):
                     ctx.homekit.setup_code != old_code or ctx.homekit.setup_id != old_id
                 )
                 self.assertTrue(hk.is_valid_setup_code(ctx.homekit.setup_code))
+
+                # Built-in Setup Portal serves static HTML unauthenticated with zero token leakage
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/setup") as resp:
+                    html_body = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 200)
+                self.assertIn("Nest Secure Resurrection", html_body)
+                self.assertNotIn(ctx.token, html_body)
+
+                # Authenticated /api/v1/pairing-qr returns a valid SVG QR code & nsr://connect URI
+                qr_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/v1/pairing-qr",
+                    method="POST",
+                    headers={
+                        "Authorization": f"Bearer {ctx.token}",
+                        "Content-Type": "application/json",
+                    },
+                    data=json.dumps({"url": "http://192.168.1.50:8420", "home_name": "My Home"}).encode("utf-8"),
+                )
+                with urllib.request.urlopen(qr_req) as resp:
+                    qr_data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(qr_data["ok"])
+                self.assertTrue(qr_data["uri"].startswith("nsr://connect?"))
+                self.assertIn("<svg", qr_data["svg"])
             finally:
                 ctx.stop()
                 srv.shutdown()

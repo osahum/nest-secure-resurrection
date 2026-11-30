@@ -56,37 +56,50 @@ struct ActivityView: View {
     var body: some View {
         NavigationStack {
             List {
-                // Filter controls
+                // Filter controls (clean layout for compact iPhone screens)
                 Section {
-                    Picker("Category", selection: $categoryFilter) {
-                        ForEach(categories, id: \.0) { item in
-                            Text(item.1).tag(item.0)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-
-                    HStack {
-                        Picker("Device", selection: Binding(
-                            get: { deviceFilter ?? "" },
-                            set: { deviceFilter = $0.isEmpty ? nil : $0 }
-                        )) {
-                            Text("All Devices").tag("")
-                            Text(store.status.device.guardLabel).tag(store.status.device.nodeId.isEmpty ? "__guard__" : store.status.device.nodeId)
-                            ForEach(store.status.detects) { det in
-                                Text(det.fixtureLabel).tag(det.nodeId)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(categories, id: \.0) { item in
+                                let selected = categoryFilter == item.0
+                                Button {
+                                    Haptics.tap()
+                                    categoryFilter = item.0
+                                } label: {
+                                    Text(item.1)
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(selected ? Color.accentColor : Color(.secondarySystemFill))
+                                        .foregroundStyle(selected ? .white : .primary)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
+                        .padding(.vertical, 2)
+                    }
+                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
 
-                        Picker("Range", selection: $store.historyLookbackDays) {
-                            Text("3d").tag(3)
-                            Text("7d").tag(7)
-                            Text("10d").tag(10)
-                            Text("30d").tag(30)
+                    Picker("Device", selection: Binding(
+                        get: { deviceFilter ?? "" },
+                        set: { deviceFilter = $0.isEmpty ? nil : $0 }
+                    )) {
+                        Text("All Devices").tag("")
+                        Text(store.status.device.guardLabel).tag(store.status.device.nodeId.isEmpty ? "__guard__" : store.status.device.nodeId)
+                        ForEach(store.status.detects) { det in
+                            Text(det.fixtureLabel).tag(det.nodeId)
                         }
-                        .onChange(of: store.historyLookbackDays) { _, _ in
-                            Task { await store.refreshHistoryOnly() }
-                        }
+                    }
+
+                    Picker("Lookback", selection: $store.historyLookbackDays) {
+                        Text("3 days").tag(3)
+                        Text("7 days").tag(7)
+                        Text("10 days").tag(10)
+                        Text("30 days").tag(30)
+                    }
+                    .onChange(of: store.historyLookbackDays) { _, _ in
+                        Task { await store.refreshHistoryOnly() }
                     }
                 }
 

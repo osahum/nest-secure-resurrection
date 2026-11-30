@@ -62,6 +62,7 @@ Here is why that is possible:
 - **Nest Tag (NFC) Enrollment** — tap physical Nest Tags directly to your Android phone's NFC reader to enroll and assign them to users.
 - **Live Activity Timeline** — SQLite-backed event history with category & device filters.
 - **Native iOS App & Apple HomeKit Bridge** — SwiftUI companion app for iPhone/iPad (installable free via SideStore/Sideloadly/AltStore or Xcode) plus an opt-in **100% local Apple HomeKit (HAP)** bridge exposing Nest Guard and every Nest Detect natively in Apple Home & Siri. See **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**.
+- **1-Scan QR Setup & Built-In Web Setup Portal (`/setup`)** — `setup.sh` prints a scannable pairing QR right in the terminal and launches a zero-dependency local Web Setup Portal (`http://<HOME_SERVER_IP>:8420/setup`) where you can check Guard health, scan the QR from Android or iOS (no more copying 64-char hex keys!), pair Nest Detects, and view Apple HomeKit pairing codes.
 
 ---
 
@@ -160,13 +161,10 @@ The interactive script lets you choose **Mode 1 (Home LAN Server)** or **Mode 2 
 - **Mode B (Direct Cloud VPS):** Issue a one-time pairing token on the VPS, copy `service-config.weave` + the token to a laptop near Nest Guard, and run `guard_ble_provision.py --register-service ...` over BLE once. Nest Guard will then connect outbound directly to your VPS!
 - **Nest Detects & Nest Tags:** Pair directly inside the Android app once Nest Guard is online (or via `detect_enroll.py`).
 
-### Step 5 — Connect the Android App
-1. Install `NestSecureResurrection-v1.0.1.apk` on your Android phone.
-2. Print your API Bearer Token on your home server:
-   ```bash
-   sudo cat /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token
-   ```
-3. Open the app → **Settings → Home Hub connection**, enter your server URL (e.g. `http://192.168.1.50:8420` on LAN/Tailscale, or `https://alarm.yourdomain.com` via reverse proxy/tunnel) and paste your API token.
+### Step 5 — Connect the Android or iOS App (1-Scan QR!)
+1. Install the Android `.apk` (or iOS `.ipa` via SideStore / Sideloadly — see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**).
+2. At the end of `sudo ./server/setup.sh`, a **scannable Pairing QR code** is printed directly in your terminal (you can reprint it anytime with `sudo python3 /opt/nest-guard-owner-service/nsr_pair_qr.py`, or open the built-in **Web Setup Portal** at `http://<HOME_SERVER_IP>:8420/setup` in any browser!).
+3. Open the Nest Guard app on Android or iOS → tap **Scan Server QR Code** → point your camera at the QR code. Your Server URL, API Bearer Token, and Home Name are filled and saved automatically (encrypted in Keystore / Keychain).
 
 ---
 

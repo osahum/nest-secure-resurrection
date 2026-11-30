@@ -40,8 +40,10 @@ for _cand in (_HERE.parent, _HERE.parent / "enrollment", _HERE.parent / "local-e
         break
 
 import guard_alarm  # type: ignore
+import nsr_pair_qr  # type: ignore
 import wyse_ghome  # type: ignore
 import wyse_homekit  # type: ignore
+import wyse_setup_ui  # type: ignore
 
 DEFAULT_STATE_FILE = Path("/var/lib/nest-guard-controller/owner-service-v2/state/guard-wdm-state.json")
 DEFAULT_DETECTS_STATE_FILE = Path("/var/lib/nest-guard-controller/owner-service-v2/state/detects-wdm-state.json")
@@ -2837,6 +2839,16 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 ctx.ghome.handle_get(self, parsed)
                 return
 
+            if path in ("/", "/setup"):
+                payload = wyse_setup_ui.SETUP_PORTAL_HTML.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+
             if path == "/api/v1/health":
                 guard_ok = False
                 product = "Nest Guard (1st Generation)"
@@ -3072,6 +3084,25 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json_body()
             except Exception as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if path == "/api/v1/pairing-qr":
+                raw_uri = str(body.get("raw_uri") or "").strip()
+                if raw_uri:
+                    uri = raw_uri
+                else:
+                    req_url = str(body.get("url") or "").strip().rstrip("/")
+                    if not req_url:
+                        host_hdr = (self.headers.get("Host") or "").strip()
+                        req_url = f"http://{host_hdr}" if host_hdr else f"http://{nsr_pair_qr.detect_lan_ip()}:8420"
+                    home_name = str(body.get("home_name") or "Home").strip() or "Home"
+                    uri = nsr_pair_qr.build_pairing_uri(req_url, ctx.token, home_name)
+                try:
+                    svg = nsr_pair_qr.render_svg_qr(uri)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "uri": uri, "svg": svg})
                 return
 
             if path == "/api/v1/users":

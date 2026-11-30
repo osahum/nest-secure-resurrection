@@ -38,12 +38,10 @@ Unlike Android `.apk` files, iOS requires apps to be code-signed before installi
 4. **Trust the developer certificate on iPhone:**
    - Open iPhone **Settings → General → VPN & Device Management → Developer App** → tap your Apple ID → **Trust**.
    - *(iOS 16+ also requires **Settings → Privacy & Security → Developer Mode → On**, followed by a quick reboot.)*
-5. **Connect to your server:**
-   - Open **Nest Guard** → **Settings**, enter your server URL (e.g. `http://192.168.1.50:8420` on LAN/Tailscale, or `https://alarm.yourdomain.com`) and paste your API token from:
-     ```bash
-     sudo cat /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token
-     ```
-   - Tap **Save & Connect**. Your token is encrypted in the iOS Keychain.
+5. **Connect to your server (1-Scan QR!):**
+   - Open **Nest Guard** on iPhone → tap **Scan Server QR Code** on the welcome screen (or in **Settings**) and scan the QR printed by `setup.sh` / `nsr_pair_qr.py` or shown in your server's Web Setup Portal (`http://<HOME_SERVER_IP>:8420/setup`).
+   - Your Server URL, API token, and Home Name are filled automatically and encrypted in the iOS Keychain.
+   - *(Or enter your server URL and token manually in **Settings** and tap **Save & Connect**.)*
 
 ---
 

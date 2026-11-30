@@ -59,6 +59,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.osahum.nestguard.data.PairingQrPayload
 import com.osahum.nestguard.model.AlarmState
 import com.osahum.nestguard.model.ArmMode
 import com.osahum.nestguard.model.ArmState
@@ -76,6 +77,7 @@ import com.osahum.nestguard.ui.components.NestGuardArtwork
 import com.osahum.nestguard.ui.components.NestGuardDial
 import com.osahum.nestguard.ui.components.NestInsetDivider
 import com.osahum.nestguard.ui.components.NestListRow
+import com.osahum.nestguard.ui.components.NestPrimaryButton
 import com.osahum.nestguard.ui.components.NestSectionHeader
 import com.osahum.nestguard.ui.components.NestSegmentedControl
 import com.osahum.nestguard.ui.components.NestStatusPill
@@ -83,6 +85,7 @@ import com.osahum.nestguard.ui.components.NestTextAction
 import com.osahum.nestguard.ui.components.armModeColor
 import com.osahum.nestguard.ui.components.nestIsDark
 import com.osahum.nestguard.ui.components.nestTint
+import com.osahum.nestguard.ui.components.rememberPairingQrScanner
 import com.osahum.nestguard.ui.theme.NestAmber
 import com.osahum.nestguard.ui.theme.NestAway
 import com.osahum.nestguard.ui.theme.NestCrimson
@@ -107,6 +110,7 @@ fun GuardHomeScreen(
     onSelectMode: (ArmMode) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
+    onScanPairingQr: (PairingQrPayload) -> Unit = {},
     onOpenAlarmScreen: () -> Unit,
     onOpenHealthAlerts: () -> Unit = {},
     onOpenAlarmOptions: () -> Unit = {},
@@ -120,6 +124,14 @@ fun GuardHomeScreen(
     modifier: Modifier = Modifier,
 ) {
     var showEmergency by remember { mutableStateOf(false) }
+    var qrError by remember { mutableStateOf<String?>(null) }
+    val launchQrScanner = rememberPairingQrScanner(
+        onParsed = { payload ->
+            qrError = null
+            onScanPairingQr(payload)
+        },
+        onError = { msg -> qrError = msg },
+    )
 
     val effectiveAlarm = status.effectiveAlarmState
     val isAlarming = effectiveAlarm == AlarmState.ALARMING
@@ -377,7 +389,50 @@ fun GuardHomeScreen(
                 }
 
                 // Attention banners (only when something needs a look)
-                if (attention != null) {
+                if (!isConfigured) {
+                    Spacer(Modifier.height(14.dp))
+                    NestGroupCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "Connect your Home Hub",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Scan the QR code printed by setup.sh or open your server's /setup web page to connect automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (qrError != null) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = qrError.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = NestCrimson,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            NestPrimaryButton(
+                                text = "Scan server QR code",
+                                onClick = launchQrScanner,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            NestTextAction(
+                                text = "Enter manually in Settings",
+                                onClick = onOpenSettings,
+                            )
+                        }
+                    }
+                } else if (attention != null) {
                     Spacer(Modifier.height(12.dp))
                     AttentionBanner(spec = attention, modifier = Modifier.padding(horizontal = 16.dp))
                 }

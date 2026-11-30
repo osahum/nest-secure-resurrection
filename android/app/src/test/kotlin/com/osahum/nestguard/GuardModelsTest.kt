@@ -267,4 +267,38 @@ class GuardModelsTest {
         assertFalse(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://guard.example.com"))
         assertFalse(com.osahum.nestguard.data.SettingsPrefs.isCleartextAllowed("http://203.0.113.10:8420"))
     }
+
+    @Test
+    fun `parses valid pairing QR URIs and JSON and rejects unsafe or invalid payloads`() {
+        val uriRes = com.osahum.nestguard.data.PairingQrParser.parse(
+            "nsr://connect?url=http%3A%2F%2F192.168.1.50%3A8420&token=abc123def456&name=My%20Home",
+        )
+        assertTrue(uriRes is com.osahum.nestguard.data.PairingQrResult.Success)
+        val uriPayload = (uriRes as com.osahum.nestguard.data.PairingQrResult.Success).payload
+        assertEquals("http://192.168.1.50:8420", uriPayload.baseUrl)
+        assertEquals("abc123def456", uriPayload.apiToken)
+        assertEquals("My Home", uriPayload.homeName)
+
+        val jsonRes = com.osahum.nestguard.data.PairingQrParser.parse(
+            """{"url":"https://guard.example.com","token":"secret-tok","name":"Cabin"}""",
+        )
+        assertTrue(jsonRes is com.osahum.nestguard.data.PairingQrResult.Success)
+        val jsonPayload = (jsonRes as com.osahum.nestguard.data.PairingQrResult.Success).payload
+        assertEquals("https://guard.example.com", jsonPayload.baseUrl)
+        assertEquals("secret-tok", jsonPayload.apiToken)
+        assertEquals("Cabin", jsonPayload.homeName)
+
+        val unsafeRes = com.osahum.nestguard.data.PairingQrParser.parse(
+            "nsr://connect?url=http%3A%2F%2Fguard.example.com&token=abc123",
+        )
+        assertTrue(unsafeRes is com.osahum.nestguard.data.PairingQrResult.Error)
+
+        val missingToken = com.osahum.nestguard.data.PairingQrParser.parse(
+            "nsr://connect?url=http%3A%2F%2F192.168.1.50%3A8420",
+        )
+        assertTrue(missingToken is com.osahum.nestguard.data.PairingQrResult.Error)
+
+        val garbage = com.osahum.nestguard.data.PairingQrParser.parse("https://example.com/not-nsr")
+        assertTrue(garbage is com.osahum.nestguard.data.PairingQrResult.Error)
+    }
 }

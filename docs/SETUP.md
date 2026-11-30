@@ -220,18 +220,29 @@ echo "sdk.dir=/path/to/your/Android/sdk" > local.properties
 ```
 *(Optional: if you want your personal build to pre-fill your own server URL/token, you may add `nestguard.defaultUrl=...` and `nestguard.defaultToken=...` in your local gitignored `android/local.properties`.)*
 
-### Connect the App to Your Home Server
-1. Retrieve your Bearer Token on your home server:
+### Connect the App to Your Home Server (Easiest: 1-Scan QR Code!)
+
+No need to copy/paste a 64-character hex API key onto your phone:
+
+1. **Terminal QR (printed automatically at the end of `setup.sh`):**
+   Reprint it anytime on your server with:
    ```bash
-   sudo cat /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token
+   sudo python3 /opt/nest-guard-owner-service/nsr_pair_qr.py
+   # Or specify a custom remote HTTPS / Tailscale URL:
+   sudo python3 /opt/nest-guard-owner-service/nsr_pair_qr.py --url https://alarm.yourdomain.com --name "Home"
    ```
-2. Open the app → **Settings → Home Hub connection**:
-   - **Server address:**
-     - On home Wi-Fi or Tailscale: `http://<HOME_SERVER_IP>:8420` (e.g., `http://192.168.1.50:8420` or `http://100.x.y.z:8420`)
-     - Via HTTPS reverse proxy / Cloudflare Tunnel: `https://alarm.yourdomain.com`
-   - **Access key (API Token):** paste the token from step 1.
-3. Tap **Test connection**, then **Save**.
-4. Set your **Master Passcode**, add household **People & Schedules**, and optionally tap **Nest Tags** to the back of your phone (NFC) to enroll them!
+2. **Or open the Built-In Web Setup Portal in your browser:**
+   Open `http://<HOME_SERVER_IP>:8420/setup` (or click the one-click `#token=...` link printed by `setup.sh` / `nsr_pair_qr.py`). From the web page you can:
+   - Check live Nest Guard & Detect online status
+   - Customize your server URL (LAN, Tailscale, or HTTPS domain) and display a live scannable **App Pairing QR** for Android & iOS
+   - Pair **Nest Detect** sensors straight from your browser
+   - View your **Apple HomeKit** QR & 8-digit setup code (when enabled)
+3. **Scan from the app:**
+   Open the **Android** or **iOS** app → tap **Scan Server QR Code** (on the welcome screen or inside **Settings**) → point your camera at the QR. Your server URL, access key, and home name are configured automatically and stored encrypted in Android Keystore / iOS Keychain.
+
+*(Manual fallback: run `sudo cat /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token` and enter your Server URL + Access Key in **Settings → Home Hub connection**.)*
+
+4. Set your **Master Passcode**, add household **People & Schedules**, and optionally tap **Nest Tags** to the back of your Android phone (NFC) to enroll them!
 
 ---
 

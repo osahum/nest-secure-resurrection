@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
@@ -82,6 +83,7 @@ import com.osahum.nestguard.ui.components.NestTopBar
 import com.osahum.nestguard.ui.components.TechnicalInfoModalSheet
 import com.osahum.nestguard.ui.components.armModeColor
 import com.osahum.nestguard.ui.components.nestTint
+import com.osahum.nestguard.ui.components.rememberPairingQrScanner
 import com.osahum.nestguard.ui.theme.NestAmber
 import com.osahum.nestguard.ui.theme.NestCrimson
 import com.osahum.nestguard.ui.theme.NestSage
@@ -633,6 +635,23 @@ private fun HomeHubSheet(
     var key by remember { mutableStateOf(config.apiToken) }
     var reveal by remember { mutableStateOf(false) }
     var zonesOpen by remember { mutableStateOf(false) }
+    var qrError by remember { mutableStateOf<String?>(null) }
+
+    val launchQrScanner = rememberPairingQrScanner(
+        onParsed = { payload ->
+            qrError = null
+            url = payload.baseUrl
+            key = payload.apiToken
+            onSaveConnection(
+                config.copy(
+                    baseUrl = payload.baseUrl,
+                    apiToken = payload.apiToken,
+                    homeName = payload.homeName.ifBlank { config.homeName },
+                ),
+            )
+        },
+        onError = { msg -> qrError = msg },
+    )
 
     val canSubmit = url.isNotBlank() && key.isNotBlank()
     fun candidate(): ServerConfig = config.copy(baseUrl = url.trim(), apiToken = key.trim())
@@ -680,6 +699,34 @@ private fun HomeHubSheet(
                 !config.isConfigured -> NestStatusPill("Needs setup", NestAmber)
                 status.online -> NestStatusPill("Connected", NestSage)
                 else -> NestStatusPill("Waiting for your Nest Guard", NestAmber)
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+
+        NestPrimaryButton(
+            text = "Scan server QR code",
+            onClick = launchQrScanner,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Printed by setup.sh or shown in your server's /setup web portal.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (qrError != null) {
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(nestTint(NestCrimson))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = qrError.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = NestCrimson,
+                )
             }
         }
         Spacer(Modifier.height(16.dp))

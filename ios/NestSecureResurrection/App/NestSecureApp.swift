@@ -21,9 +21,6 @@ struct NestSecureApp: App {
             )
             .onAppear {
                 AlarmAlertManager.requestAuthorization()
-                if !store.config.isConfigured {
-                    selectedTab = .settings
-                }
             }
             .onChange(of: scenePhase) { _, newPhase in
                 if newPhase == .active {
@@ -90,7 +87,7 @@ struct RootTabView: View {
                     store.dismissPinSheet()
                 }
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents(UIScreen.main.bounds.height <= 700 ? [.large] : [.medium, .large])
             .presentationDragIndicator(.visible)
         }
         .fullScreenCover(item: Binding(
@@ -154,16 +151,18 @@ struct AlarmOverlayView: View {
             (isPreAlarm ? Color.orange : Color.red)
                 .ignoresSafeArea()
 
-            VStack(spacing: 24) {
+            VStack(spacing: 18) {
                 Spacer()
                 Image(systemName: isPreAlarm ? "timer" : "exclamationmark.triangle.fill")
-                    .font(.system(size: 72, weight: .bold))
+                    .font(.system(size: 64, weight: .bold))
                     .foregroundStyle(.white)
                     .symbolEffect(.pulse)
 
                 Text(isPreAlarm ? "ENTRY COUNTDOWN" : "ALARM SOUNDING")
-                    .font(.title.bold())
+                    .font(.title2.bold())
                     .foregroundStyle(.white)
+                    .minimumScaleFactor(0.8)
+                    .lineLimit(1)
 
                 if isPreAlarm {
                     let rem = CountdownHelper.remainingSeconds(
@@ -172,7 +171,7 @@ struct AlarmOverlayView: View {
                         fallbackTotalSec: payload.prealarmDurationSec
                     )
                     Text(CountdownHelper.formatMmSs(rem))
-                        .font(.system(size: 56, weight: .bold, design: .rounded))
+                        .font(.system(size: 52, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.white)
                 }
@@ -181,7 +180,7 @@ struct AlarmOverlayView: View {
                     .font(.headline)
                     .foregroundStyle(.white.opacity(0.92))
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 28)
+                    .padding(.horizontal, 24)
 
                 Spacer()
 
@@ -190,7 +189,7 @@ struct AlarmOverlayView: View {
                         Label("Enter Passcode to Disarm", systemImage: "lock.open.fill")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
+                            .padding(.vertical, 15)
                             .background(.white)
                             .foregroundStyle(isPreAlarm ? Color.orange : Color.red)
                             .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -201,8 +200,8 @@ struct AlarmOverlayView: View {
                         .foregroundStyle(.white.opacity(0.85))
                         .padding(.top, 4)
                 }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 32)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
             }
         }
     }

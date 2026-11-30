@@ -319,6 +319,15 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
                             vm.onTabSelected(GuardTab.HISTORY.label)
                         },
                     onOpenSettings = { currentTab = GuardTab.SETTINGS },
+                    onScanPairingQr = { payload ->
+                        vm.saveConnection(
+                            state.config.copy(
+                                baseUrl = payload.baseUrl,
+                                apiToken = payload.apiToken,
+                                homeName = payload.homeName.ifBlank { state.config.homeName },
+                            ),
+                        )
+                    },
                     onOpenAlarmScreen = {
                         vm.launchTestAlarmUi(
                             AlarmPayload(

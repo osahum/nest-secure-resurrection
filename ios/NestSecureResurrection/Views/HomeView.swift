@@ -8,22 +8,44 @@ struct HomeView: View {
 
     @State private var showHealthSheet = false
     @State private var showAddDetect = false
+    @State private var showQRScanner = false
 
     var body: some View {
         NavigationStack {
             List {
                 if !store.config.isConfigured {
                     Section {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label("Connect Your Server", systemImage: "server.rack")
-                                .font(.headline)
-                            Text("Enter your Nest Secure Resurrection server URL and Bearer API token in Settings to control Nest Guard and Nest Detects.")
+                        VStack(spacing: 14) {
+                            Image("prod_nest_guard")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 84, height: 84)
+                                .padding(.top, 6)
+
+                            Text("Connect Your Home Server")
+                                .font(.title3.bold())
+                                .multilineTextAlignment(.center)
+
+                            Text("Scan the QR code printed by setup.sh (or shown in your server's Web Setup Portal at /setup) to connect automatically.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                            Button("Open Settings", action: onOpenSettings)
-                                .buttonStyle(.borderedProminent)
+                                .multilineTextAlignment(.center)
+
+                            Button {
+                                showQRScanner = true
+                            } label: {
+                                Label("Scan Server QR Code", systemImage: "qrcode.viewfinder")
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button("Enter Manually in Settings", action: onOpenSettings)
+                                .font(.subheadline.weight(.medium))
                         }
-                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                     }
                 } else {
                     if let banner = store.bannerMessage, !banner.isEmpty {
@@ -32,7 +54,7 @@ struct HomeView: View {
                                 Image(systemName: "info.circle.fill")
                                     .foregroundStyle(.orange)
                                 Text(banner)
-                                    .font(.subheadline)
+                                    .font(.footnote)
                                 Spacer()
                                 Button {
                                     store.bannerMessage = nil
@@ -57,7 +79,7 @@ struct HomeView: View {
                                         .foregroundStyle(healthColor)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(store.status.healthBadge?.label ?? "Attention Needed")
-                                            .font(.headline)
+                                            .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(.primary)
                                         Text(store.status.healthAlerts.first?.title ?? "Tap to view system alerts")
                                             .font(.caption)
@@ -75,15 +97,15 @@ struct HomeView: View {
 
                     // Hero Dial + Arm / Disarm controls
                     Section {
-                        VStack(spacing: 18) {
+                        VStack(spacing: 14) {
                             GuardDialView(
                                 status: store.status,
                                 nowMs: store.nowMs,
                                 busy: store.commandBusy
                             )
-                            .padding(.top, 6)
+                            .padding(.top, 2)
 
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 ModeButton(
                                     title: "Off",
                                     icon: "shield.slash",
@@ -119,10 +141,10 @@ struct HomeView: View {
                             }
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 4)
                     }
                     .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
 
                     // Panic control
                     Section("Emergency") {
@@ -138,17 +160,17 @@ struct HomeView: View {
                         } else {
                             HoldPanicButton(
                                 title: "Hold for Panic Alarm",
-                                subtitle: "Press and hold 2 seconds to sound Guard siren",
+                                subtitle: "Hold 2s to sound Nest Guard siren",
                                 tint: .red
                             ) {
                                 Task { await store.triggerPanic() }
                             }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowInsets(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
                         }
                     }
 
                     // Devices (Guard + Detects)
-                    Section {
+                    Section("Devices") {
                         NavigationLink {
                             GuardDeviceView(
                                 store: store,
@@ -180,8 +202,6 @@ struct HomeView: View {
                         } label: {
                             Label("Add Nest Detect", systemImage: "plus.circle.fill")
                         }
-                    } header: {
-                        Text("Devices")
                     }
 
                     // Security Options & Recent Activity
@@ -198,7 +218,7 @@ struct HomeView: View {
                             HStack {
                                 Label("Recent Activity", systemImage: "clock.arrow.circlepath")
                                     .foregroundStyle(.primary)
-                                Spacer()
+                                Spacer(minLength: 8)
                                 if let latest = store.history.first {
                                     Text(latest.title)
                                         .font(.caption)
@@ -212,12 +232,13 @@ struct HomeView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle(store.config.homeName)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         Circle()
                             .fill(store.sseConnected ? Color.green : Color.orange)
-                            .frame(width: 8, height: 8)
+                            .frame(width: 7, height: 7)
                         Text(store.sseConnected ? "Live" : "Sync")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
@@ -233,6 +254,15 @@ struct HomeView: View {
             }
             .sheet(isPresented: $showAddDetect) {
                 AddDetectView(store: store)
+            }
+            .sheet(isPresented: $showQRScanner) {
+                QRScannerSheet { payload in
+                    var next = store.config
+                    next.baseUrl = payload.baseUrl
+                    next.apiToken = payload.apiToken
+                    next.homeName = payload.homeName
+                    store.saveConfig(next, reconnect: true)
+                }
             }
         }
     }
@@ -266,19 +296,21 @@ private struct ModeButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.title3)
+                    .font(.body.weight(.semibold))
                 Text(title)
-                    .font(.footnote.weight(.semibold))
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.vertical, 10)
             .background(selected ? tint : Color(.secondarySystemGroupedBackground))
             .foregroundStyle(selected ? .white : .primary)
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay(
-                RoundedRectangle(cornerRadius: 14)
+                RoundedRectangle(cornerRadius: 12)
                     .stroke(selected ? tint : Color(.separator).opacity(0.4), lineWidth: 1)
             )
         }
@@ -292,26 +324,29 @@ private struct GuardRowView: View {
     let status: GuardStatus
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image("prod_nest_guard")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(status.device.guardLabel)
-                    .font(.headline)
-                HStack(spacing: 6) {
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                HStack(spacing: 5) {
                     Circle()
                         .fill(status.online ? Color.green : Color.gray)
-                        .frame(width: 7, height: 7)
-                    Text(status.online ? (status.power.acPresent ? "Online • AC Power" : "Online • Battery \(status.power.batteryPct ?? 0)%") : "Offline")
+                        .frame(width: 6, height: 6)
+                    Text(status.online ? (status.power.acPresent ? "Online • AC Power" : "Battery \(status.power.batteryPct ?? 0)%") : "Offline")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
-            Spacer()
+            Spacer(minLength: 4)
             if status.ambientMotionDetected {
                 StatusPill(text: "Motion", color: .blue)
             }
@@ -324,29 +359,32 @@ private struct DetectRowView: View {
     let detect: DetectSensor
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Image(detect.placementEnum == .wall ? "prod_nest_detect" : "prod_nest_detect_door")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(width: 40, height: 40)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(detect.fixtureLabel)
-                    .font(.headline)
-                HStack(spacing: 6) {
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .layoutPriority(1)
+                HStack(spacing: 5) {
                     Circle()
                         .fill(detect.online ? Color.green : Color.gray)
-                        .frame(width: 7, height: 7)
+                        .frame(width: 6, height: 6)
                     Text("\(detect.whereLabel) • \(detect.online ? "Online" : "Offline")")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: 3) {
                 if detect.placementEnum != .wall {
                     StatusPill(
                         text: detect.isOpen ? "Open" : "Closed",
@@ -372,8 +410,9 @@ struct StatusPill: View {
     var body: some View {
         Text(text)
             .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
             .background(color.opacity(0.15))
             .foregroundStyle(color)
             .clipShape(Capsule())

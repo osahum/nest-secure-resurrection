@@ -163,7 +163,9 @@ else
   echo " Next steps (Home LAN Server mode):"
   echo "   1. Enroll your Nest Guard (prompts for 6-char Entry Key):"
   echo "      sudo bash -c 'set -a; source ${ENV_FILE}; set +a; python3 ${INSTALL_DIR}/guard_enroll.py'"
-  echo "   2. Retrieve your API Bearer Token for the Android app:"
-  echo "      sudo cat ${DATA_DIR}/owner-service-v2/accounts/api-token"
+  echo "   2. Connect your iPhone or Android app in 1 scan (prints terminal QR + browser Setup Portal link):"
+  echo "      sudo python3 ${INSTALL_DIR}/owner-service-v2/nsr_pair_qr.py"
 fi
+echo
+python3 "${INSTALL_DIR}/owner-service-v2/nsr_pair_qr.py" --port "${NSR_API_PORT}" --token-file "${DATA_DIR}/owner-service-v2/accounts/api-token" || true
 echo "============================================================"

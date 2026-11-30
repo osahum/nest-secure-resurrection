@@ -94,4 +94,25 @@ final class NestGuardCoreTests: XCTestCase {
             45
         )
     }
+
+    func testPairingQRParser() throws {
+        let uri = "nsr://connect?url=http%3A%2F%2F192.168.1.50%3A8420&token=abcdef123456&name=My%20Home"
+        let parsed = try PairingQRParser.parse(uri)
+        XCTAssertEqual(parsed.baseUrl, "http://192.168.1.50:8420")
+        XCTAssertEqual(parsed.apiToken, "abcdef123456")
+        XCTAssertEqual(parsed.homeName, "My Home")
+
+        let jsonPayload = #"{"url":"https://alarm.example.com/","token":"tok999","name":"Lake House"}"#
+        let parsedJson = try PairingQRParser.parse(jsonPayload)
+        XCTAssertEqual(parsedJson.baseUrl, "https://alarm.example.com")
+        XCTAssertEqual(parsedJson.apiToken, "tok999")
+        XCTAssertEqual(parsedJson.homeName, "Lake House")
+
+        XCTAssertThrowsError(try PairingQRParser.parse("nsr://connect?url=http%3A%2F%2Falarm.example.com&token=tok")) { err in
+            XCTAssertEqual(err as? PairingQRParseError, .cleartextNotAllowed)
+        }
+        XCTAssertThrowsError(try PairingQRParser.parse("https://example.com")) { err in
+            XCTAssertEqual(err as? PairingQRParseError, .unrecognizedFormat)
+        }
+    }
 }

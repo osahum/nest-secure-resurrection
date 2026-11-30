@@ -20,8 +20,8 @@ android {
     applicationId = "com.osahum.nestguard"
     minSdk = 26
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.0.1"
+    versionCode = 3
+    versionName = "1.1.0"
     // Optional build-time defaults via gitignored local.properties (empty by default for public builds).
     buildConfigField(
       "String", "DEFAULT_SERVER_URL",
@@ -83,6 +83,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.okhttp.sse)
   implementation(libs.kotlinx.serialization.json)
+  implementation(libs.zxing.android.embedded)
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)

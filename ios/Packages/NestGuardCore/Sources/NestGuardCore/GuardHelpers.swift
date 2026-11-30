@@ -50,6 +50,83 @@ public enum ServerURLPolicy {
     }
 }
 
+public struct PairingQRPayload: Equatable, Sendable {
+    public let baseUrl: String
+    public let apiToken: String
+    public let homeName: String
+
+    public init(baseUrl: String, apiToken: String, homeName: String = "Home") {
+        self.baseUrl = baseUrl
+        self.apiToken = apiToken
+        self.homeName = homeName
+    }
+}
+
+public enum PairingQRParseError: LocalizedError, Equatable, Sendable {
+    case unrecognizedFormat
+    case missingFields
+    case cleartextNotAllowed
+
+    public var errorDescription: String? {
+        switch self {
+        case .unrecognizedFormat:
+            return "That QR code isn't a Nest Secure Resurrection pairing code."
+        case .missingFields:
+            return "The pairing QR code is missing a server address or access key."
+        case .cleartextNotAllowed:
+            return "HTTPS is required for non-local server addresses."
+        }
+    }
+}
+
+public enum PairingQRParser {
+    /// Parse `nsr://connect?url=...&token=...&name=...` or JSON `{"url":"...","token":"...","name":"..."}`.
+    public static func parse(_ raw: String) throws -> PairingQRPayload {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw PairingQRParseError.unrecognizedFormat }
+
+        var rawUrl = ""
+        var rawToken = ""
+        var rawName = "Home"
+
+        if trimmed.lowercased().hasPrefix("nsr://") {
+            guard let comps = URLComponents(string: trimmed) else {
+                throw PairingQRParseError.unrecognizedFormat
+            }
+            for item in comps.queryItems ?? [] {
+                switch item.name.lowercased() {
+                case "url", "server", "base_url": rawUrl = item.value ?? ""
+                case "token", "key", "api_token": rawToken = item.value ?? ""
+                case "name", "home", "home_name": rawName = item.value ?? "Home"
+                default: break
+                }
+            }
+        } else if trimmed.hasPrefix("{"), let data = trimmed.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            rawUrl = (obj["url"] as? String) ?? (obj["base_url"] as? String) ?? ""
+            rawToken = (obj["token"] as? String) ?? (obj["api_token"] as? String) ?? ""
+            rawName = (obj["name"] as? String) ?? (obj["home_name"] as? String) ?? "Home"
+        } else {
+            throw PairingQRParseError.unrecognizedFormat
+        }
+
+        let normalizedUrl = ServerURLPolicy.normalizeURL(rawUrl)
+        let cleanToken = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedUrl.isEmpty, !cleanToken.isEmpty else {
+            throw PairingQRParseError.missingFields
+        }
+        guard ServerURLPolicy.isCleartextAllowed(normalizedUrl) else {
+            throw PairingQRParseError.cleartextNotAllowed
+        }
+        return PairingQRPayload(
+            baseUrl: normalizedUrl,
+            apiToken: cleanToken,
+            homeName: cleanName.isEmpty ? "Home" : cleanName
+        )
+    }
+}
+
 public enum ScheduleFormatHelper {
     private static let dayNames: [Int: String] = [
         1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun",

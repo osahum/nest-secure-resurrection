@@ -6,6 +6,14 @@ struct GuardDialView: View {
     let nowMs: Int64
     let busy: Bool
 
+    private var isCompactScreen: Bool {
+        UIScreen.main.bounds.height <= 700
+    }
+
+    private var dialDiameter: CGFloat {
+        isCompactScreen ? 186 : 216
+    }
+
     private var ringColor: Color {
         if !status.online { return .gray }
         switch status.effectiveAlarmState {
@@ -14,8 +22,8 @@ struct GuardDialView: View {
         case .notAlarming:
             switch status.armMode {
             case .disarmed: return Color(.systemGray3)
-            case .homeAndGuarding: return Color(red: 0.0, green: 0.53, blue: 0.61) // Nest Teal
-            case .awayAndGuarding: return Color(red: 0.10, green: 0.45, blue: 0.91) // Nest Blue
+            case .homeAndGuarding: return Color(red: 0.0, green: 0.53, blue: 0.61)
+            case .awayAndGuarding: return Color(red: 0.10, green: 0.45, blue: 0.91)
             }
         }
     }
@@ -73,44 +81,48 @@ struct GuardDialView: View {
         ZStack {
             Circle()
                 .fill(Color(.secondarySystemGroupedBackground))
-                .shadow(color: .black.opacity(0.06), radius: 14, y: 6)
+                .shadow(color: .black.opacity(0.06), radius: 12, y: 4)
 
             Circle()
-                .stroke(ringColor.opacity(0.22), lineWidth: 14)
-                .padding(10)
+                .stroke(ringColor.opacity(0.22), lineWidth: isCompactScreen ? 11 : 13)
+                .padding(9)
 
             Circle()
                 .trim(from: 0, to: progressFraction)
-                .stroke(ringColor, style: StrokeStyle(lineWidth: 14, lineCap: .round))
+                .stroke(ringColor, style: StrokeStyle(lineWidth: isCompactScreen ? 11 : 13, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .padding(10)
+                .padding(9)
                 .animation(.easeInOut(duration: 0.4), value: progressFraction)
 
-            VStack(spacing: 8) {
+            VStack(spacing: isCompactScreen ? 5 : 7) {
                 if busy {
                     ProgressView()
-                        .controlSize(.large)
+                        .controlSize(.regular)
                 } else {
                     Image(systemName: iconName)
-                        .font(.system(size: 36, weight: .semibold))
+                        .font(.system(size: isCompactScreen ? 28 : 34, weight: .semibold))
                         .foregroundStyle(ringColor)
                 }
 
                 Text(headline)
-                    .font(.title2.bold())
+                    .font(isCompactScreen ? .headline.bold() : .title3.bold())
                     .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
 
                 if let subtext {
                     Text(subtext)
-                        .font(.subheadline)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                         .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
                 }
             }
-            .padding(28)
+            .padding(isCompactScreen ? 22 : 26)
         }
-        .frame(width: 224, height: 224)
+        .frame(width: dialDiameter, height: dialDiameter)
     }
 
     private var progressFraction: CGFloat {
@@ -146,34 +158,37 @@ struct HoldPanicButton: View {
 
     var body: some View {
         ZStack(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 14)
-                .fill(tint.opacity(0.14))
+            RoundedRectangle(cornerRadius: 12)
+                .fill(tint.opacity(0.12))
 
             GeometryReader { geo in
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(tint.opacity(0.35))
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(tint.opacity(0.32))
                     .frame(width: geo.size.width * progress)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Image(systemName: "bell.and.waves.left.and.right.fill")
-                    .font(.title3)
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(tint)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.headline)
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(tint)
+                        .lineLimit(1)
                     Text(isPressing ? "Keep holding…" : subtitle)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
-                Spacer()
+                Spacer(minLength: 4)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
-        .frame(height: 62)
+        .frame(height: 56)
         .contentShape(Rectangle())
         .onLongPressGesture(minimumDuration: 2.0, maximumDistance: 40, pressing: { pressing in
             isPressing = pressing

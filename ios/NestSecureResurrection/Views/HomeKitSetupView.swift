@@ -34,8 +34,8 @@ struct HomeKitSetupView: View {
                                 .interpolation(.none)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(width: 210, height: 210)
-                                .padding(14)
+                                .frame(width: 184, height: 184)
+                                .padding(12)
                                 .background(Color.white)
                                 .clipShape(RoundedRectangle(cornerRadius: 16))
                                 .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
@@ -45,7 +45,16 @@ struct HomeKitSetupView: View {
                             .font(.title2.bold().monospaced())
                             .textSelection(.enabled)
 
-                        HStack(spacing: 12) {
+                        VStack(spacing: 10) {
+                            if let homeAppURL = URL(string: "com.apple.home://") {
+                                Link(destination: homeAppURL) {
+                                    Label("Open Apple Home", systemImage: "homekit")
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                            }
+
                             Button {
                                 UIPasteboard.general.string = code
                                 copied = true
@@ -53,15 +62,9 @@ struct HomeKitSetupView: View {
                                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copied = false }
                             } label: {
                                 Label(copied ? "Copied!" : "Copy Setup Code", systemImage: copied ? "checkmark" : "doc.on.doc")
+                                    .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.bordered)
-
-                            if let homeAppURL = URL(string: "com.apple.home://") {
-                                Link(destination: homeAppURL) {
-                                    Label("Open Apple Home", systemImage: "homekit")
-                                }
-                                .buttonStyle(.borderedProminent)
-                            }
                         }
 
                         Text("In the Apple Home app, tap + → Add Accessory → More options… → Nest Secure Bridge, or scan the QR code above from another device.")

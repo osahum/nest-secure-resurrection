@@ -150,6 +150,9 @@ It discovers Nest Guard over BLE (`0xFEAF`), authenticates via PASE with your 6-
   ```
 - *(Or build the Android APK yourself from `android/` using `./gradlew assembleDebug`, or the iOS app from `ios/` using Xcode.)*
 
+> [!NOTE]
+> **iPhone sideloading heads-up:** Unlike Android APKs, Apple requires sideloaded `.ipa` apps to be signed with an Apple ID (free works), trusted in **Settings → General → VPN & Device Management**, have **Developer Mode** enabled (**Settings → Privacy & Security → Developer Mode**, requires a quick reboot), and re-signed every 7 days on free Apple IDs (automated by SideStore / Sideloadly Wi-Fi refresh). If you'd rather avoid sideloading altogether, enable the built-in **Apple HomeKit Bridge** in **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md#part-2-apple-homekit-apple-home-integration)**!
+
 ### Step 2 — Networking Prep
 - **Mode A (Home LAN Server):** Add 2 secondary static LAN IPs on your server (e.g. `192.168.1.50`, `.51`, `.52`). See **[docs/SETUP.md](docs/SETUP.md#step-1--assign-3-static-lan-ips-mode-a-home-server-only)**.
 - **Mode B (Direct Cloud VPS):** Skip secondary IPs — just open TCP/UDP `11095–11097` and TCP `443` in your VPS firewall.

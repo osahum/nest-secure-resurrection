@@ -9,7 +9,17 @@ Nest Secure Resurrection supports iPhone and iPad in **two complementary ways** 
 
 ## Part 1: Easiest Ways to Install the iOS App on iPhone
 
-Unlike Android `.apk` files, iOS requires apps to be code-signed before installing. You do **not** need a paid \$99/year Apple Developer account — a **free Apple ID** works with every option below.
+Unlike Android `.apk` files, Apple does not allow installing unsigned `.ipa` files directly on iPhone — they must be signed with an Apple ID (a **free Apple ID** works; you do **not** need a paid \$99/year Apple Developer account).
+
+> [!NOTE]
+> **Heads-up on Apple's sideloading hoops (one-time per iPhone):**
+> Because this app is not on the Apple App Store, iOS makes you jump through a few standard Apple security steps on first install:
+> 1. **Apple ID required for signing:** Sideloadly, SideStore, AltStore, and Xcode all ask for an Apple ID so Apple can issue a personal 7-day signing certificate for your iPhone *(tip: you can use a free throwaway Apple ID if you prefer)*.
+> 2. **"Untrusted Developer" prompt on first launch:** Go to iPhone **Settings → General → VPN & Device Management** → tap your Apple ID under *Developer App* → **Trust**.
+> 3. **"Developer Mode Required" (iOS 16+):** Go to iPhone **Settings → Privacy & Security → Developer Mode** → toggle **On** → restart your iPhone and confirm **Turn On** after reboot. *(The Developer Mode toggle only appears in Settings after the first sideloaded app is installed.)*
+> 4. **7-day free certificate expiry:** Apple expires free sideloaded apps after 7 days (and limits free accounts to 3 active sideloaded apps). **SideStore** or **Sideloadly / AltStore Wi-Fi refresh** renews it automatically in the background; a paid \$99/yr Apple Developer account extends it to 1 year.
+>
+> *Prefer zero sideloading hassles altogether?* Skip straight to **[Part 2: Apple HomeKit Bridge](#part-2-apple-homekit-apple-home-integration)** below to control Nest Guard & Detects right inside Apple's built-in **Home** app!
 
 ### Comparison of Install Methods
 

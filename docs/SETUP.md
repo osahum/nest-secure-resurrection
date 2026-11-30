@@ -207,7 +207,7 @@ Or from the command line on your server (runs inside the gateway container's tun
 
 ### Option A: Download Pre-Built Releases (Android APK / iOS IPA)
 - **Android:** Download `NestSecureResurrection-v1.0.2.apk` from the **[GitHub Releases](../../releases)** page and install it on your phone (enable *Install unknown apps* if prompted).
-- **iPhone / iPad:** Download `NestSecureResurrection-v1.0.2.ipa` from **[GitHub Releases](../../releases)** and install it for free using **SideStore**, **Sideloadly**, or **AltStore** — or pair directly with **Apple Home** using the built-in local HomeKit bridge. See **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md)** for full instructions.
+- **iPhone / iPad:** Download `NestSecureResurrection-v1.0.2.ipa` from **[GitHub Releases](../../releases)** and install it for free using **SideStore**, **Sideloadly**, or **AltStore** — or skip sideloading and pair directly with **Apple Home** using the built-in local HomeKit bridge. *(Heads-up: Apple requires signing sideloaded `.ipa` files with a free Apple ID, trusting the developer profile in **Settings → General → VPN & Device Management**, enabling **Developer Mode** under **Settings → Privacy & Security** with a quick reboot, and refreshing every 7 days on free Apple IDs.)* See **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md)** for full step-by-step instructions.
 
 ### Option B: Build from Source (Android / iOS)
 - **Android** — requires **JDK 21** and the **Android SDK (API 36)**:

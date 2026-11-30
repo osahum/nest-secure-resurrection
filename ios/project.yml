@@ -25,12 +25,36 @@ targets:
       - package: NestGuardCore
     info:
       path: NestSecureResurrection/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: "Nest Guard"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSRequiresIPhoneOS: true
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: "Nest Guard connects directly to your self-hosted local server on your home network."
+        NSCameraUsageDescription: "Scan your server setup QR code to connect Nest Guard automatically."
+        NSBluetoothAlwaysUsageDescription: "Nest Guard uses Bluetooth to discover a factory-reset Nest Guard and connect it to your home Wi-Fi."
+        NFCReaderUsageDescription: "Hold a Nest Tag against the top of your iPhone to pair it with Nest Guard."
+        com.apple.developer.nfc.readersession.iso7816.select-identifiers:
+          - FF4E657374417574680002
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: AccentColor
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.osahum.nestguard
         PRODUCT_NAME: "Nest Guard"
-        MARKETING_VERSION: "1.1.0"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "1.1.1"
+        CURRENT_PROJECT_VERSION: "5"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

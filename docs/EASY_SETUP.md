@@ -37,7 +37,7 @@ sudo ./install.sh
 
 What `install.sh` does interactively:
 1. **Docker check:** Offers to install Docker automatically if it isn't installed yet.
-2. **Optional Apple HomeKit Bridge (`[y/N]`):** If you want Nest Guard and every Nest Detect natively in **Apple Home & Siri** on your local LAN, answer **`y`**. The installer writes `COMPOSE_FILE=docker-compose.yml:docker-compose.homekit.yml`, `NSR_HOMEKIT_ENABLED=1`, `NSR_DIRECTORY_PORT=11096`, and `NSR_GATEWAY_PORT=11095` into `.env`.
+2. **Optional Apple HomeKit Bridge (`[y/N]`):** If you want Nest Guard and every Nest Detect natively in **Apple Home & Siri** on your local LAN, answer **`y`** (requires Docker Compose v2.24+). The installer writes `COMPOSE_FILE=docker-compose.yml:docker-compose.homekit.yml` and `NSR_HOMEKIT_ENABLED=1` into `.env`. Because Gateway (`11095`), Directory (`11096`), and Pairing (`11097`) use the exact same ports in both modes, you can also turn HomeKit on or off later without re-pairing your Guard.
 3. **Automatic Firewall Helper (`[Y/n]`):** Detects an active **`ufw`** or **`firewalld`** firewall on Linux and offers to open the required LAN ports automatically — `11095–11097` (TCP & UDP) and `8420` (TCP), plus `51826/tcp` (HAP) and `5353/udp` (mDNS) if Apple HomeKit is enabled — scoped cleanly to your local LAN subnet (`ufw`) or active interface zone (`firewalld`).
 4. **Pre-built multi-arch Docker image:** Pulls `ghcr.io/osahum/nest-secure-resurrection:latest` (`linux/amd64` and `linux/arm64` for Raspberry Pi). If no published image is available for your machine, it falls back to building locally via `docker-compose.build.yml` (~10–20 minutes, longer on a Raspberry Pi).
 5. **Starts the stack & prints a scannable QR code:** Displays your private Setup Portal link (`http://<SERVER_IP>:8420/#token=...`) **plus a scannable terminal QR code** so Raspberry Pi / headless server users can point their phone camera at the terminal and open the wizard straight on their phone!
@@ -79,9 +79,9 @@ Open the printed link (or scan the terminal QR code) from any computer or phone 
 
 ![Guided Setup Wizard — Step 4 (Phone QR & Apple HomeKit)](screenshots/setup-wizard-qr.png)
 
-1. **Download the v1.1.0 companion app** directly from the wizard (or **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)**):
-   - **Android:** `NestSecureResurrection-v1.1.0.apk`
-   - **iOS:** `NestSecureResurrection-v1.1.0.ipa` *(install free via SideStore, Sideloadly, or AltStore — see [IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md))*
+1. **Download the v1.1.1 companion app** directly from the wizard (or **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)**):
+   - **Android:** `NestSecureResurrection-v1.1.1.apk`
+   - **iOS:** `NestSecureResurrection-v1.1.1.ipa` *(install free via SideStore, Sideloadly, or AltStore — see [IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md))*
 2. **1-Scan Phone QR:** Open the Nest Guard app → tap **Scan Server QR Code** → scan the QR shown in Step 4. (If you're using Tailscale or a custom HTTPS URL, edit the **Server URL** box first and click **Update QR Code**.)
 3. **Apple HomeKit (if enabled):** Open Apple's built-in **Home** app on iPhone → **`+` → Add Accessory** → scan the HomeKit QR code (or tap *More options → Nest Secure Bridge* and enter the 8-digit setup code).
 
@@ -123,9 +123,9 @@ A freshly factory-reset Nest Guard pulses blue and is not connected to Wi-Fi yet
    - In Step 1 of the browser wizard, click **"My Guard is pulsing blue (not on Wi-Fi yet)"**.
    - Click to scan for your Nest Guard over Bluetooth (`0xFEAF`), enter its **6-character Entry Key** and your **2.4 GHz / home Wi-Fi SSID & password**, and the browser creates a local Weave Fabric and joins Guard to your Wi-Fi automatically.
    - *(Note: Web Bluetooth requires Chrome/Edge on `http://localhost` or HTTPS; if you're opening the wizard over plain LAN HTTP or Safari/Firefox, use option 2, 3, or 4 below!)*
-2. **Native Android App (`NestSecureResurrection-v1.1.0.apk`):**
+2. **Native Android App (`NestSecureResurrection-v1.1.1.apk`):**
    - Open the app → tap **"Put factory-reset Guard on Wi-Fi (Bluetooth)"** on the welcome screen (or in **Settings**) → scan, enter Entry Key + Wi-Fi credentials, and it connects Guard to Wi-Fi right from your phone!
-3. **Native iOS App (`NestSecureResurrection-v1.1.0.ipa`):**
+3. **Native iOS App (`NestSecureResurrection-v1.1.1.ipa`):**
    - Open the app on iPhone → tap **"Put Guard on Wi-Fi (Bluetooth)"** on the welcome screen (or in **Settings**) → scan, enter Entry Key + Wi-Fi credentials, and connect Guard over CoreBluetooth!
 4. **CLI Fallback (Mac or Linux laptop with Bluetooth):**
    ```bash
@@ -143,14 +143,12 @@ When Guard joins Wi-Fi, go back to Step 1 in the browser and click **Search agai
 
 If you skipped Apple HomeKit during `install.sh` and want to turn it on later (Linux hosts only):
 
-1. Add these lines to `.env` next to `docker-compose.yml`:
+1. Add (or update) these lines in `.env` next to `docker-compose.yml` (requires Docker Compose v2.24+):
    ```env
    COMPOSE_FILE=docker-compose.yml:docker-compose.homekit.yml
    NSR_HOMEKIT_ENABLED=1
-   NSR_DIRECTORY_PORT=11096
-   NSR_GATEWAY_PORT=11095
    ```
-   *(In HomeKit host-network mode, `app` runs with `network_mode: host` for LAN mDNS discovery, so `gateway` binds host port `11095` and `directory` shifts to `11096` automatically — still within `11095–11097`!)*
+   *(Gateway `11095`, Directory `11096`, and Pairing `11097` use the exact same ports in both modes, so your already-paired Nest Guard reconnects automatically with zero re-pairing!)*
 2. Ensure your Linux LAN firewall allows **TCP `51826`** (HAP) and **UDP `5353`** (mDNS).
 3. Restart the stack:
    ```bash
@@ -191,7 +189,7 @@ docker compose ps
 # Follow live logs
 docker compose logs -f
 
-# Update to the latest published v1.1.0+ image
+# Update to the latest published v1.1.1+ image
 docker compose pull && docker compose up -d
 
 # Stop everything (all pairing data, keys & history stay safely in ./data)

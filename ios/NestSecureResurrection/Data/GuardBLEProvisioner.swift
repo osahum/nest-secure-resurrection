@@ -2,6 +2,7 @@ import CoreBluetooth
 import Foundation
 import NestGuardCore
 import Observation
+import UIKit
 
 public struct DiscoveredBLEGuard: Identifiable, Equatable {
     public let id: UUID
@@ -64,8 +65,8 @@ final class GuardBLEProvisioner: NSObject {
 
     private var framer = WoBLEFramer()
     private var rxQueue: [Data] = []
-    private var rxWaiters: [CheckedContinuation<Data, Error>] = []
-    private var ackWaiters: [CheckedContinuation<Void, Never>] = []
+    private var rxWaiters: [(id: UUID, cont: CheckedContinuation<Data, Error>)] = []
+    private var ackWaiters: [(id: UUID, cont: CheckedContinuation<Bool, Never>)] = []
 
     private var poweredOnContinuation: CheckedContinuation<Void, Error>?
     private var connectContinuation: CheckedContinuation<Void, Error>?
@@ -90,8 +91,10 @@ final class GuardBLEProvisioner: NSObject {
             guard let self else { return }
             do {
                 try await self.waitForBluetoothPoweredOn(mgr)
+                // Scan unfiltered in the foreground and match 0xFEAF service data in didDiscover
+                // (same as Python bleak), so Guards that only advertise 0xFEAF in Service Data are found.
                 mgr.scanForPeripherals(
-                    withServices: [self.serviceUUID],
+                    withServices: nil,
                     options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
                 )
                 try await Task.sleep(for: .seconds(10))
@@ -125,10 +128,12 @@ final class GuardBLEProvisioner: NSObject {
         result = nil
         provisioning = true
         activeStage = .connecting
+        UIApplication.shared.isIdleTimerDisabled = true
 
         provisionTask = Task { [weak self] in
             guard let self else { return }
             defer {
+                UIApplication.shared.isIdleTimerDisabled = false
                 self.disconnectActive()
                 self.provisioning = false
             }
@@ -155,9 +160,11 @@ final class GuardBLEProvisioner: NSObject {
         provisionTask?.cancel()
         provisionTask = nil
         central?.stopScan()
+        UIApplication.shared.isIdleTimerDisabled = false
         disconnectActive()
         scanning = false
         provisioning = false
+        activeStage = nil
     }
 
     private func ensureCentral() -> CBCentralManager {
@@ -178,11 +185,16 @@ final class GuardBLEProvisioner: NSObject {
         case .unsupported:
             throw GuardBLEProvisionError.bluetoothUnavailable("Bluetooth Low Energy is not supported on this device.")
         default:
-            try await withThrowingTimeout(seconds: 8) {
-                try await withCheckedThrowingContinuation { cont in
+            try await awaitWithTimeout(
+                seconds: 8,
+                register: { cont in
                     self.poweredOnContinuation = cont
+                },
+                cancel: { err in
+                    self.poweredOnContinuation?.resume(throwing: err)
+                    self.poweredOnContinuation = nil
                 }
-            }
+            )
         }
     }
 
@@ -194,7 +206,6 @@ final class GuardBLEProvisioner: NSObject {
     ) async throws -> BLEProvisionResult {
         let trimmedSsid = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
         let wifiTLV = try WeaveProtocolHelpers.buildWiFiNetworkInfo(ssid: trimmedSsid, password: password)
-        let pase = try PASEInitiator(peerNode: guardDevice.nodeID, entryKey: entryKey)
 
         let mgr = ensureCentral()
         try await waitForBluetoothPoweredOn(mgr)
@@ -210,33 +221,49 @@ final class GuardBLEProvisioner: NSObject {
 
         // 1. Connect + Discover GATT
         activeStage = .connecting
-        try await withThrowingTimeout(seconds: 20) {
-            try await withCheckedThrowingContinuation { cont in
+        try await awaitWithTimeout(
+            seconds: 20,
+            register: { cont in
                 self.connectContinuation = cont
                 mgr.connect(peripheral, options: nil)
+            },
+            cancel: { err in
+                self.connectContinuation?.resume(throwing: err)
+                self.connectContinuation = nil
+                mgr.cancelPeripheralConnection(peripheral)
             }
-        }
+        )
 
         let maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
         framer.maxFrag = max(20, min(120, maxWrite))
 
-        try await withThrowingTimeout(seconds: 15) {
-            try await withCheckedThrowingContinuation { cont in
+        try await awaitWithTimeout(
+            seconds: 15,
+            register: { cont in
                 self.servicesContinuation = cont
                 peripheral.discoverServices([self.serviceUUID])
+            },
+            cancel: { err in
+                self.servicesContinuation?.resume(throwing: err)
+                self.servicesContinuation = nil
             }
-        }
+        )
 
         guard let service = peripheral.services?.first(where: { $0.uuid == serviceUUID }) else {
             throw GuardBLEProvisionError.exchangeError("Nest Guard WoBLE service (0xFEAF) not found.")
         }
 
-        try await withThrowingTimeout(seconds: 15) {
-            try await withCheckedThrowingContinuation { cont in
+        try await awaitWithTimeout(
+            seconds: 15,
+            register: { cont in
                 self.characteristicsContinuation = cont
                 peripheral.discoverCharacteristics([self.c1UUID, self.c2UUID], for: service)
+            },
+            cancel: { err in
+                self.characteristicsContinuation?.resume(throwing: err)
+                self.characteristicsContinuation = nil
             }
-        }
+        )
 
         guard let c1 = service.characteristics?.first(where: { $0.uuid == c1UUID }),
               let c2 = service.characteristics?.first(where: { $0.uuid == c2UUID })
@@ -248,29 +275,47 @@ final class GuardBLEProvisioner: NSObject {
 
         // 2. Enable C2 indications/notifications & send WoBLE handshake
         activeStage = .handshake
-        try await withThrowingTimeout(seconds: 10) {
-            try await withCheckedThrowingContinuation { cont in
+        try await awaitWithTimeout(
+            seconds: 10,
+            register: { cont in
                 self.notifyContinuation = cont
                 peripheral.setNotifyValue(true, for: c2)
+            },
+            cancel: { err in
+                self.notifyContinuation?.resume(throwing: err)
+                self.notifyContinuation = nil
             }
-        }
+        )
 
         try await writeC1(WoBLEConstants.handshakeReq)
         if !framer.ready {
-            try await withThrowingTimeout(seconds: 15) {
-                try await withCheckedThrowingContinuation { cont in
+            try await awaitWithTimeout(
+                seconds: 15,
+                register: { cont in
                     self.readyContinuation = cont
+                },
+                cancel: { err in
+                    self.readyContinuation?.resume(throwing: err)
+                    self.readyContinuation = nil
                 }
-            }
+            )
         }
 
-        // 3. PASE Authentication
+        // 3. PASE Authentication (run MODP-1024 big-integer math off @MainActor so UI stays responsive)
         activeStage = .authenticating
-        let step1Frame = try pase.buildStep1Frame()
+        let peerNode = guardDevice.nodeID
+        let (pase, step1Frame) = try await Task.detached(priority: .userInitiated) {
+            let initiator = try PASEInitiator(peerNode: peerNode, entryKey: entryKey)
+            let frame = try initiator.buildStep1Frame()
+            return (initiator, frame)
+        }.value
+
         try await sendWeaveFrame(step1Frame)
         let r1Raw = try await waitRxFrame(timeoutSeconds: 15)
         let r2Raw = try await waitRxFrame(timeoutSeconds: 15)
-        let step2Frame = try pase.processResponderFrames(r1Raw: r1Raw, r2Raw: r2Raw)
+        let step2Frame = try await Task.detached(priority: .userInitiated) {
+            try pase.processResponderFrames(r1Raw: r1Raw, r2Raw: r2Raw)
+        }.value
         try await sendWeaveFrame(step2Frame)
         let r3Raw = try await waitRxFrame(timeoutSeconds: 15)
         let session = try pase.verifyResponderConfirmation(r3Raw: r3Raw)
@@ -289,7 +334,7 @@ final class GuardBLEProvisioner: NSObject {
             createdFabric = true
         }
 
-        // 5. AddNetworkV2 + EnableNetwork + TestConnectivity
+        // 5. AddNetworkV2 + EnableNetwork + TestConnectivity (with RemoveNetwork cleanup on failure)
         activeStage = .provisioningWiFi
         let addResp = try await executeRequest(session: session, name: "AddNetworkV2", profile: 0x00000003, messageType: 14, payload: wifiTLV)
         let netID = try WeaveProtocolHelpers.parseAddNetworkComplete(addResp.body)
@@ -298,7 +343,13 @@ final class GuardBLEProvisioner: NSObject {
         _ = try await executeRequest(session: session, name: "EnableNetwork", profile: 0x00000003, messageType: 7, payload: netIDData)
 
         activeStage = .testingWiFi
-        _ = try await executeRequest(session: session, name: "TestConnectivity", profile: 0x00000003, messageType: 9, payload: netIDData, timeoutSeconds: 45)
+        do {
+            _ = try await executeRequest(session: session, name: "TestConnectivity", profile: 0x00000003, messageType: 9, payload: netIDData, timeoutSeconds: 45)
+        } catch {
+            // Best-effort cleanup so retrying after a wrong Wi-Fi password does not duplicate entries.
+            _ = try? await executeRequest(session: session, name: "RemoveNetwork", profile: 0x00000003, messageType: 6, payload: netIDData, timeoutSeconds: 6)
+            throw error
+        }
 
         return BLEProvisionResult(
             nodeIDHex: String(format: "%016llx", guardDevice.nodeID),
@@ -353,12 +404,17 @@ final class GuardBLEProvisioner: NSObject {
         guard let peripheral = activePeripheral, let c1 = c1Char else {
             throw GuardBLEProvisionError.disconnected
         }
-        try await withThrowingTimeout(seconds: 10) {
-            try await withCheckedThrowingContinuation { cont in
+        try await awaitWithTimeout(
+            seconds: 10,
+            register: { cont in
                 self.writeContinuation = cont
                 peripheral.writeValue(data, for: c1, type: .withResponse)
+            },
+            cancel: { err in
+                self.writeContinuation?.resume(throwing: err)
+                self.writeContinuation = nil
             }
-        }
+        )
     }
 
     private func sendWeaveFrame(_ rawWeave: Data) async throws {
@@ -379,20 +435,33 @@ final class GuardBLEProvisioner: NSObject {
     }
 
     private func waitForAckSignal(timeoutSeconds: TimeInterval) async -> Bool {
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask { @MainActor [weak self] in
-                await withCheckedContinuation { cont in
-                    self?.ackWaiters.append(cont)
+        let waiterID = UUID()
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            guard !Task.isCancelled, let self else { return }
+            if let idx = self.ackWaiters.firstIndex(where: { $0.id == waiterID }) {
+                let waiter = self.ackWaiters.remove(at: idx)
+                waiter.cont.resume(returning: false)
+            }
+        }
+        defer { timer.cancel() }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(returning: false)
+                    return
                 }
-                return true
+                self.ackWaiters.append((id: waiterID, cont: cont))
             }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
-                return false
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let idx = self.ackWaiters.firstIndex(where: { $0.id == waiterID }) {
+                    let waiter = self.ackWaiters.remove(at: idx)
+                    waiter.cont.resume(returning: false)
+                }
             }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
         }
     }
 
@@ -400,23 +469,50 @@ final class GuardBLEProvisioner: NSObject {
         if !rxQueue.isEmpty {
             return rxQueue.removeFirst()
         }
-        return try await withThrowingTimeout(seconds: timeoutSeconds) {
-            try await withCheckedThrowingContinuation { cont in
-                self.rxWaiters.append(cont)
+        let waiterID = UUID()
+        return try await awaitWithTimeout(
+            seconds: timeoutSeconds,
+            register: { cont in
+                self.rxWaiters.append((id: waiterID, cont: cont))
+            },
+            cancel: { err in
+                if let idx = self.rxWaiters.firstIndex(where: { $0.id == waiterID }) {
+                    let waiter = self.rxWaiters.remove(at: idx)
+                    waiter.cont.resume(throwing: err)
+                }
             }
-        }
+        )
     }
 
-    private func withThrowingTimeout<T>(seconds: TimeInterval, operation: @escaping () async throws -> T) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(seconds))
-                throw GuardBLEProvisionError.timeout("Timed out waiting for Nest Guard over Bluetooth.")
+    /// Awaits a MainActor-bound continuation with a real deadline and cooperative cancellation
+    /// that resumes the underlying continuation immediately on timeout or task cancel.
+    private func awaitWithTimeout<T>(
+        seconds: TimeInterval,
+        register: (CheckedContinuation<T, Error>) -> Void,
+        cancel: @escaping @MainActor (Error) -> Void
+    ) async throws -> T {
+        let timeoutError = GuardBLEProvisionError.timeout(
+            "Timed out waiting for Nest Guard over Bluetooth. Move closer, press its center Info button to wake it, and try again."
+        )
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            cancel(timeoutError)
+        }
+        defer { timer.cancel() }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                register(cont)
             }
-            let value = try await group.next()!
-            group.cancelAll()
-            return value
+        } onCancel: {
+            Task { @MainActor in
+                cancel(CancellationError())
+            }
         }
     }
 
@@ -440,10 +536,10 @@ final class GuardBLEProvisioner: NSObject {
         writeContinuation?.resume(throwing: error); writeContinuation = nil
         let waiters = rxWaiters
         rxWaiters.removeAll()
-        for w in waiters { w.resume(throwing: error) }
+        for w in waiters { w.cont.resume(throwing: error) }
         let acks = ackWaiters
         ackWaiters.removeAll()
-        for a in acks { a.resume() }
+        for a in acks { a.cont.resume(returning: false) }
     }
 }
 
@@ -577,7 +673,7 @@ extension GuardBLEProvisioner: CBCentralManagerDelegate, CBPeripheralDelegate {
             let res = framer.handleRxPacket(value)
             let acks = ackWaiters
             ackWaiters.removeAll()
-            for a in acks { a.resume() }
+            for a in acks { a.cont.resume(returning: true) }
 
             switch res.event {
             case .ready:
@@ -587,7 +683,7 @@ extension GuardBLEProvisioner: CBCentralManagerDelegate, CBPeripheralDelegate {
                 if let payload = res.payload {
                     if !rxWaiters.isEmpty {
                         let w = rxWaiters.removeFirst()
-                        w.resume(returning: payload)
+                        w.cont.resume(returning: payload)
                     } else {
                         rxQueue.append(payload)
                     }

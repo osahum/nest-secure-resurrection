@@ -235,7 +235,7 @@ class SetupManagerTests(unittest.TestCase):
             self.assertTrue(state["can_configure"])
             self.assertFalse(state["configured"])
             self.assertEqual(state["host_hint"], "192.168.1.50")
-            self.assertEqual(state["ports"], {"directory": 11095, "gateway": 11096, "pairing": 11097})
+            self.assertEqual(state["ports"], {"directory": 11096, "gateway": 11095, "pairing": 11097})
             by_key = {s["key"]: s["state"] for s in state["chain"]}
             self.assertEqual(by_key, {"server": "ok", "configured": "todo", "services": "idle", "paired": "idle", "online": "idle"})
 
@@ -254,7 +254,7 @@ class SetupManagerTests(unittest.TestCase):
             self.assertEqual(directory["argv"][1:7], ["--role", "directory", "--node-id", "18b4300200000001", "--fabric-id", "00112233445566aa"])
             self.assertIn(str(root / "directory" / "cert.weave"), directory["argv"])
             self.assertEqual(directory["env"]["WYSE_ADVERTISE_HOST"], "192.168.1.50")
-            self.assertEqual(directory["env"]["WYSE_GATEWAY_PORT"], "11096")
+            self.assertEqual(directory["env"]["WYSE_GATEWAY_PORT"], "11095")
             self.assertEqual(directory["env"]["WYSE_PAIRING_PORT"], "11097")
             # The regression fixed in v1.0.1: every role must be told which Guard is allowed.
             for role in ("directory", "pairing", "gateway"):
@@ -271,7 +271,8 @@ class SetupManagerTests(unittest.TestCase):
             env_file = setup_mod.read_env_file(Path(td) / "data" / "nest-secure-resurrection.env")
             self.assertEqual(env_file["NSR_GUARD_NODE_ID"], "18b4300000a1b2c3")
             self.assertEqual(env_file["NSR_DIRECTORY_IP"], "192.168.1.50")
-            self.assertEqual(env_file["NSR_GATEWAY_PORT"], "11096")
+            self.assertEqual(env_file["NSR_DIRECTORY_PORT"], "11096")
+            self.assertEqual(env_file["NSR_GATEWAY_PORT"], "11095")
             self.assertNotIn("NSR_SKIP_CONTAINER_CHECK", env_file)
             self.assertEqual((Path(td) / "data" / "setup-config.json").stat().st_mode & 0o777, 0o600)
             self.assertTrue(mgr.is_configured())
@@ -749,7 +750,7 @@ class DiagnosticsAndBleTests(unittest.TestCase):
             with mock.patch.object(setup_mod, "_port_open", fake_open), \
                     mock.patch.object(setup_mod, "_host_resolvable", return_value=False):
                 details = mgr_bridge.probe_service_details()
-            self.assertEqual(details["directory"], {"endpoint": "127.0.0.1:11095", "reachable": True})
+            self.assertEqual(details["directory"], {"endpoint": "127.0.0.1:11096", "reachable": True})
             self.assertEqual(details["pairing"], {"endpoint": "127.0.0.1:11097", "reachable": True})
             self.assertEqual(details["gateway"], {"endpoint": "127.0.0.1:11095", "reachable": True})
 

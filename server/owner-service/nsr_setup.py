@@ -727,9 +727,11 @@ class SetupManager:
         return port if 0 < port < 65536 else default
 
     def ports(self) -> dict[str, int]:
-        gw_default, pair_default = (11096, 11097) if self.managed else (WEAVE_PORT, WEAVE_PORT)
+        dir_default, gw_default, pair_default = (
+            (11096, WEAVE_PORT, 11097) if self.managed else (WEAVE_PORT, WEAVE_PORT, WEAVE_PORT)
+        )
         return {
-            "directory": self._port("NSR_DIRECTORY_PORT", WEAVE_PORT),
+            "directory": self._port("NSR_DIRECTORY_PORT", dir_default),
             "gateway": self._port("NSR_GATEWAY_PORT", gw_default),
             "pairing": self._port("NSR_PAIRING_PORT", pair_default),
         }

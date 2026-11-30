@@ -263,6 +263,15 @@ struct GuardWifiSetupView: View {
                 }
             }
         }
+
+        Section {
+            Button(role: .destructive) {
+                ble.cancelAll()
+            } label: {
+                Text("Cancel Setup")
+                    .frame(maxWidth: .infinity)
+            }
+        }
     }
 
     @ViewBuilder

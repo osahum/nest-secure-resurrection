@@ -39,10 +39,10 @@ Full walkthrough: **[docs/EASY_SETUP.md](docs/EASY_SETUP.md)**
 > - **Classic Linux install (`sudo ./server/setup.sh`, 3 static LAN IPs + systemd):** Still fully supported — see **[docs/SETUP.md](docs/SETUP.md)**.
 > - **Direct Cloud VPS (zero home server hardware, ~\$3–\$5/mo):** Nest Guard connects outbound to your VPS over the internet — see **[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md#direct-cloud-vps-zero-home-server-hardware)**.
 
-### Download v1.1.0 Releases
+### Download v1.1.1 Releases
 - **Server Docker Image (amd64 + arm64):** `ghcr.io/osahum/nest-secure-resurrection:latest`
-- **Android App:** [`NestSecureResurrection-v1.1.0.apk`](https://github.com/osahum/nest-secure-resurrection/releases) *(Android 8.0+)*
-- **iOS App:** [`NestSecureResurrection-v1.1.0.ipa`](https://github.com/osahum/nest-secure-resurrection/releases) *(iOS 17+, free install via SideStore / Sideloadly / AltStore or Xcode — see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**)*
+- **Android App:** [`NestSecureResurrection-v1.1.1.apk`](https://github.com/osahum/nest-secure-resurrection/releases) *(Android 8.0+)*
+- **iOS App:** [`NestSecureResurrection-v1.1.1.ipa`](https://github.com/osahum/nest-secure-resurrection/releases) *(iOS 17+, free install via SideStore / Sideloadly / AltStore or Xcode — see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**)*
 
 > [!NOTE]
 > **iPhone sideloading heads-up:** Unlike Android APKs, Apple requires sideloaded `.ipa` apps to be signed with an Apple ID (free works), trusted in **Settings → General → VPN & Device Management**, have **Developer Mode** enabled (**Settings → Privacy & Security → Developer Mode**, requires a quick reboot), and re-signed every 7 days on free Apple IDs (automated by SideStore / Sideloadly Wi-Fi refresh). If you'd rather avoid sideloading altogether, enable the built-in **Apple HomeKit Bridge** right inside `install.sh` (or see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md#part-2-apple-homekit-apple-home-integration)**)!
@@ -87,9 +87,9 @@ Here is why that is possible:
 1. Nest Guard and Nest Detect were built on **OpenWeave**, Nest's open-source IoT protocol stack (the direct predecessor to Matter), published by Google under Apache-2.0 at [`openweave/openweave-core`](https://github.com/openweave/openweave-core).
 2. During normal setup, Nest Guard accepts a signed **Service Config** (telling it which Directory, Pairing, and Tunnel endpoints to talk to) over an authenticated **PASE** session using the 6-character Entry Key printed on the bottom of *your own* device.
 3. This project simply runs a **private, self-hosted OpenWeave server stack** on your own home Linux server:
-   - **Owner Directory** (`TCP/UDP 11095` or `11096` in HomeKit host mode) — tells Nest Guard where your local Pairing and Tunnel/Gateway services live.
+   - **Owner Directory** (`TCP/UDP 11096` in Easy Setup Compose, or `11095` on a dedicated LAN IP in Classic mode) — tells Nest Guard where your local Pairing and Tunnel/Gateway services live.
    - **Owner Pairing** (`TCP/UDP 11097`, or `11095` on a dedicated LAN IP in Classic mode) — authenticates your Nest Guard's factory device certificate and commits your local account binding to SQLite.
-   - **Owner Gateway / WDM Engine** (`TCP/UDP 11096` / `11095` + IPv6 Weave Tunnel) — maintains a persistent encrypted tunnel with Nest Guard and your Thread-connected Nest Detects, handles real-time **WDM** (Weave Data Management) state subscriptions, arm/disarm commands, passcode/NFC Tag sync, and sensor settings.
+   - **Owner Gateway / WDM Engine** (`TCP/UDP 11095` + IPv6 Weave Tunnel) — maintains a persistent encrypted tunnel with Nest Guard and your Thread-connected Nest Detects, handles real-time **WDM** (Weave Data Management) state subscriptions, arm/disarm commands, passcode/NFC Tag sync, and sensor settings.
    - **Local REST + SSE API & Guided Setup Portal** (`HTTP :8420`, Bearer-token authenticated) — bridges your local OpenWeave state to the Guided Browser Wizard, Android & iOS apps, local **Apple HomeKit (Apple Home)** bridge (`:51826`), and optional Google Home bridge.
    - **Native Android & iOS Apps** (Kotlin + Jetpack Compose / Swift + SwiftUI) — connect to your home server over LAN or your own remote tunnel for live control, built-in Bluetooth Wi-Fi setup for factory-reset Guards, instant alarm alerts via SSE, sensor management, user passcodes & schedules, Nest Tag NFC scanning, Apple HomeKit QR pairing, and event history.
 

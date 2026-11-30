@@ -41,13 +41,13 @@ Unlike Android `.apk` files, Apple does not allow installing unsigned `.ipa` fil
 
 ### Option 1 — SideStore (Easiest Long-Term Free Install — No PC Needed After Setup!)
 
-**SideStore** lets you install the pre-built `NestSecureResurrection-v1.1.0.ipa` using your free Apple ID and automatically refreshes the 7-day signature right on your iPhone over Wi-Fi (no computer required after first-time setup).
+**SideStore** lets you install the pre-built `NestSecureResurrection-v1.1.1.ipa` using your free Apple ID and automatically refreshes the 7-day signature right on your iPhone over Wi-Fi (no computer required after first-time setup).
 
-1. **Download `NestSecureResurrection-v1.1.0.ipa`:**
+1. **Download `NestSecureResurrection-v1.1.1.ipa`:**
    - Grab the latest `.ipa` from the **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** page (or from the **Actions → Build iOS App & Core Tests** artifacts tab).
 2. **Install SideStore once** following the official quickstart at [sidestore.io](https://sidestore.io/) (takes ~5 minutes on Windows, macOS, or Linux).
 3. **Install Nest Guard on iPhone:**
-   - Open `NestSecureResurrection-v1.1.0.ipa` in Safari/Files on your iPhone and share it to **SideStore** (or open SideStore → **My Apps** → **`+`** → pick the `.ipa`).
+   - Open `NestSecureResurrection-v1.1.1.ipa` in Safari/Files on your iPhone and share it to **SideStore** (or open SideStore → **My Apps** → **`+`** → pick the `.ipa`).
    - Sign in with your free Apple ID when prompted.
 4. **Trust the developer certificate on iPhone:**
    - Open iPhone **Settings → General → VPN & Device Management → Developer App** → tap your Apple ID → **Trust**.
@@ -63,9 +63,9 @@ Unlike Android `.apk` files, Apple does not allow installing unsigned `.ipa` fil
 
 ### Option 2 — Sideloadly (Fastest 2-Minute Drag-and-Drop on Mac or Windows)
 
-1. Download `NestSecureResurrection-v1.1.0.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** (or GitHub Actions artifacts).
+1. Download `NestSecureResurrection-v1.1.1.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** (or GitHub Actions artifacts).
 2. Install **[Sideloadly](https://sideloadly.io/)** on Windows or macOS.
-3. Plug your iPhone in via USB, drag `NestSecureResurrection-v1.1.0.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
+3. Plug your iPhone in via USB, drag `NestSecureResurrection-v1.1.1.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
 4. On iPhone: **Settings → Privacy & Security → Developer Mode → On**, and **Settings → General → VPN & Device Management → Trust**.
 5. Optional: check **Enable Wi-Fi Sideloading** in Sideloadly so it auto-refreshes every 7 days over home Wi-Fi.
 
@@ -122,12 +122,10 @@ Nest Secure Resurrection includes a **100% local Apple HomeKit (HAP) bridge** (`
 `HAP-python[QRCode]` is already built into the published `ghcr.io/osahum/nest-secure-resurrection:latest` Docker image — no manual `pip` install needed!
 
 1. **During `install.sh` (easiest):** Answer **`y`** when `install.sh` asks *"Enable the Apple HomeKit Bridge in Docker Compose?"* and **`Y`** to open the firewall ports (`51826/tcp` + `5353/udp` plus Weave `11095–11097` and API `8420`). Done!
-2. **Or enable it later in `.env`** (next to `docker-compose.yml`):
+2. **Or enable it later in `.env`** (next to `docker-compose.yml`, requires Docker Compose v2.24+):
    ```env
    COMPOSE_FILE=docker-compose.yml:docker-compose.homekit.yml
    NSR_HOMEKIT_ENABLED=1
-   NSR_DIRECTORY_PORT=11096
-   NSR_GATEWAY_PORT=11095
    # Optional customizations:
    NSR_HOMEKIT_PORT=51826
    NSR_HOMEKIT_NAME=Nest Secure Bridge
@@ -141,7 +139,7 @@ Nest Secure Resurrection includes a **100% local Apple HomeKit (HAP) bridge** (`
    ```
 
 > [!NOTE]
-> **How `docker-compose.homekit.yml` works:** It puts the `app` container on `network_mode: host` (Linux Docker Engine only; Docker Desktop on macOS/Windows does not forward LAN multicast mDNS) so iPhones can discover `_hap._tcp` via UDP `5353`. Because host-networked `gateway` binds host port `11095`, the overlay automatically shifts `directory` to `11096` and keeps `pairing` on `11097` — all within `11095–11097` (TCP/UDP). Ensure your Linux LAN firewall allows **TCP `51826`** and **UDP `5353`**.
+> **How `docker-compose.homekit.yml` works:** It puts the `app` container on `network_mode: host` (Linux Docker Engine only; Docker Compose v2.24+; Docker Desktop on macOS/Windows does not forward LAN multicast mDNS) so iPhones can discover `_hap._tcp` via UDP `5353`. Because both standard and HomeKit modes share the exact same port layout (`gateway=11095`, `directory=11096`, `pairing=11097`), enabling HomeKit later never interrupts an already-paired Nest Guard. Ensure your Linux LAN firewall allows **TCP `51826`** and **UDP `5353`**.
 
 ---
 

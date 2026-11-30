@@ -6,8 +6,9 @@
 # reads its IDs, starts the services and pairs it — no terminal prompts.
 # `install.sh` wraps this file (installs Docker if needed, prints the portal link).
 #
-# One address, three ports: the Guard reaches Directory, Gateway and Pairing on
-# 11095, 11096 and 11097 of this machine, so no extra LAN addresses are needed.
+# One address, three ports: the Guard reaches Gateway, Directory and Pairing on
+# 11095, 11096 and 11097 of this machine, so no extra LAN addresses are needed
+# and enabling Apple HomeKit later never swaps ports or interrupts a paired Guard.
 #
 # Optional settings go in a `.env` file next to this one:
 #   NSR_HOST_IP=192.168.1.50   this machine's LAN address (pre-fills the portal)
@@ -45,8 +46,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     ports:
-      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_DIRECTORY_PORT:-11095}:11095/tcp"
-      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_DIRECTORY_PORT:-11095}:11095/udp"
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_DIRECTORY_PORT:-11096}:11095/tcp"
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_DIRECTORY_PORT:-11096}:11095/udp"
     volumes:
       - ${NSR_DATA_PATH:-./data}/owner-service-v2/directory:/var/lib/nest-guard-controller/owner-service-v2/directory:ro,z
 
@@ -79,8 +80,8 @@ services:
     environment:
       NSR_RUNTIME: compose
       NSR_HOST_IP: ${NSR_HOST_IP:-}
-      NSR_DIRECTORY_PORT: ${NSR_DIRECTORY_PORT:-11095}
-      NSR_GATEWAY_PORT: ${NSR_GATEWAY_PORT:-11096}
+      NSR_DIRECTORY_PORT: ${NSR_DIRECTORY_PORT:-11096}
+      NSR_GATEWAY_PORT: ${NSR_GATEWAY_PORT:-11095}
       NSR_PAIRING_PORT: ${NSR_PAIRING_PORT:-11097}
       NSR_ALLOWED_PEER_IDS: ${NSR_ALLOWED_PEER_IDS:-}
       NSR_GHOME_ENABLED: ${NSR_GHOME_ENABLED:-0}
@@ -92,8 +93,8 @@ services:
       NSR_HOMEKIT_PIN: ${NSR_HOMEKIT_PIN:-}
       NSR_SSE_KEEPALIVE_SEC: ${NSR_SSE_KEEPALIVE_SEC:-50}
     ports:
-      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_GATEWAY_PORT:-11096}:11095/tcp"
-      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_GATEWAY_PORT:-11096}:11095/udp"
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_GATEWAY_PORT:-11095}:11095/tcp"
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_GATEWAY_PORT:-11095}:11095/udp"
       - "${NSR_API_BIND:-0.0.0.0}:${NSR_API_PORT:-8420}:8420/tcp"
     volumes:
       - ${NSR_DATA_PATH:-./data}:/var/lib/nest-guard-controller:z

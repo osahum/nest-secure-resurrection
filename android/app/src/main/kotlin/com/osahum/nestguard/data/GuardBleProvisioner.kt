@@ -63,13 +63,27 @@ object WoBleConstants {
     const val PASE_PROTOCOL_CONFIG = 0x235A0001
 }
 
+fun formatWeaveStatusReport(profile: Int, code: Int): String = when (profile) {
+    0x00000004 -> "Wrong 6-character Entry Key or authentication rejected. Check the label on the bottom of your Nest Guard."
+    0x00000003 -> when (code) {
+        0x0002 -> "Wi-Fi network not found. Check your 2.4 GHz network name (SSID) and try again."
+        0x0003 -> "Wrong Wi-Fi password or Nest Guard could not authenticate with your router."
+        0x0004 -> "Nest Guard connected to Wi-Fi but did not receive an IP address from your router."
+        0x0008 -> "Nest Guard's saved Wi-Fi list is full. Factory-reset the Guard and try again."
+        else -> String.format(
+            Locale.US,
+            "Nest Guard could not join that Wi-Fi network (code 0x%04x). Check the 2.4 GHz Wi-Fi name and password.",
+            code,
+        )
+    }
+    else -> String.format(Locale.US, "Nest Guard returned an error (profile 0x%08x, code 0x%04x).", profile, code)
+}
+
 open class GuardBleProvisionException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
 class GuardBleAuthException(message: String, cause: Throwable? = null) : GuardBleProvisionException(message, cause)
 class GuardBleExchangeException(message: String, cause: Throwable? = null) : GuardBleProvisionException(message, cause)
 class GuardBleStatusReportException(val profile: Int, val code: Int) :
-    GuardBleProvisionException(
-        String.format(Locale.US, "Weave StatusReport error profile=0x%08x code=0x%04x", profile, code),
-    )
+    GuardBleProvisionException(formatWeaveStatusReport(profile, code))
 
 data class FeafGuardInfo(
     val vendorId: Int,
@@ -574,6 +588,18 @@ class WeaveSession(
             throw GuardBleAuthException("PASE response peer identity mismatch")
         }
         if (decoded.eid != expectedEid) throw GuardBleExchangeException("PASE response exchange mismatch")
+        if (decoded.prof == 0 && decoded.mtype == 1) {
+            if (decoded.body.size >= 6) {
+                val b = ByteBuffer.wrap(decoded.body).order(ByteOrder.LITTLE_ENDIAN)
+                val srProf = b.getInt(0)
+                val srCode = b.getShort(4).toInt() and 0xFFFF
+                if (srProf == 0x00000004 || srProf == 0) {
+                    throw GuardBleAuthException("Wrong 6-character Entry Key. Check the label on the bottom of your Nest Guard.")
+                }
+                throw GuardBleStatusReportException(srProf, srCode)
+            }
+            throw GuardBleAuthException("Wrong 6-character Entry Key. Check the label on the bottom of your Nest Guard.")
+        }
         if (decoded.prof != 0x00000004 || decoded.mtype !in expectedTypes) {
             throw GuardBleExchangeException("Unexpected PASE response profile or message type")
         }
@@ -786,12 +812,13 @@ class GuardBleProvisioner(private val context: Context) {
             }
         }
 
-        val filters = listOf(ScanFilter.Builder().setServiceUuid(serviceParcel).build())
+        // Scan unfiltered and match 0xFEAF service data in onScanResult (same as Python bleak),
+        // because Nest Guard may advertise 0xFEAF in Service Data (AD 0x16) without a Service UUID list.
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
 
-        scanner.startScan(filters, settings, callback)
+        scanner.startScan(null, settings, callback)
         try {
             val started = System.currentTimeMillis()
             while (System.currentTimeMillis() - started < durationMs) {
@@ -860,7 +887,15 @@ class GuardBleProvisioner(private val context: Context) {
             executeRequest(transport, session, "EnableNetwork", 0x00000003, 7, netIdLe)
 
             onStage(GuardBleProvisionStage.TESTING_WIFI)
-            executeRequest(transport, session, "TestConnectivity", 0x00000003, 9, netIdLe, timeoutMs = 45_000L)
+            try {
+                executeRequest(transport, session, "TestConnectivity", 0x00000003, 9, netIdLe, timeoutMs = 45_000L)
+            } catch (e: Exception) {
+                // Best-effort cleanup so retrying after a wrong Wi-Fi password does not leave duplicate entries.
+                runCatching {
+                    executeRequest(transport, session, "RemoveNetwork", 0x00000003, 6, netIdLe, timeoutMs = 6_000L)
+                }
+                throw e
+            }
 
             onStage(GuardBleProvisionStage.DONE)
             return GuardBleProvisionResult(

@@ -862,14 +862,14 @@ SETUP_PORTAL_HTML = """<!doctype html>
                 <a class="dl-card" href="https://github.com/osahum/nest-secure-resurrection/releases/latest" target="_blank" rel="noopener noreferrer">
                   <div>
                     <strong>Android App (APK)</strong>
-                    <span>NestSecureResurrection-v1.1.0.apk</span>
+                    <span>NestSecureResurrection-v1.1.1.apk</span>
                   </div>
                   <span class="pill accent">Download</span>
                 </a>
                 <a class="dl-card" href="https://github.com/osahum/nest-secure-resurrection/releases/latest" target="_blank" rel="noopener noreferrer">
                   <div>
                     <strong>iOS App (IPA)</strong>
-                    <span>NestSecureResurrection-v1.1.0.ipa</span>
+                    <span>NestSecureResurrection-v1.1.1.ipa</span>
                   </div>
                   <span class="pill accent">Download</span>
                 </a>
@@ -1707,7 +1707,7 @@ async function renderHomeKitCard() {
       instr.innerHTML =
         '<strong style="font-size:13px">Enable in Docker Compose:</strong>' +
         '<p class="hint" style="margin-top:4px">Re-run <code>sudo ./install.sh</code> and answer <strong>y</strong> to Apple HomeKit, or add these lines to <code>.env</code> and run <code>docker compose up -d</code>:</p>' +
-        '<div class="cmd-box mt8">COMPOSE_FILE=docker-compose.yml:docker-compose.homekit.yml<br>NSR_HOMEKIT_ENABLED=1<br>NSR_DIRECTORY_PORT=11096<br>NSR_GATEWAY_PORT=11095</div>';
+        '<div class="cmd-box mt8">COMPOSE_FILE=docker-compose.yml:docker-compose.homekit.yml<br>NSR_HOMEKIT_ENABLED=1</div>';
     } else {
       instr.innerHTML =
         '<strong style="font-size:13px">Enable on Classic Linux Install:</strong>' +
@@ -2186,6 +2186,9 @@ class WeaveSessionJS {
     if (d.enc !== 0) throw new Error("PASE response must be plaintext.");
     if (d.src !== this.peerNode || d.dst !== this.localNode) throw new Error("PASE peer identity mismatch.");
     if (d.eid !== expectedEid) throw new Error("PASE exchange ID mismatch.");
+    if (d.prof === 0 && d.mtype === 1) {
+      throw new Error("Wrong 6-character Entry Key. Check the label on the bottom of your Nest Guard.");
+    }
     if (d.prof !== 0x00000004 || !expectedTypes.includes(d.mtype)) {
       throw new Error("Unexpected PASE message (profile 0x" + d.prof.toString(16) + ", type " + d.mtype + ").");
     }
@@ -2515,8 +2518,15 @@ async function executeBleWeaveRequest(transport, session, name, profile, mtype, 
     const sp = dv.getUint32(0, true);
     const sc = dv.getUint16(4, true);
     if (sp !== 0 || sc !== 0) {
-      if (name === "TestConnectivity") {
-        throw new Error("Guard could not join that Wi-Fi network (status 0x" + sc.toString(16) + "). Check the Wi-Fi name and password.");
+      if (sp === 0x00000004) {
+        throw new Error("Wrong 6-character Entry Key or authentication rejected. Check the label on the bottom of your Nest Guard.");
+      }
+      if (sp === 0x00000003 || name === "TestConnectivity") {
+        if (sc === 0x0002) throw new Error("Wi-Fi network not found. Check your 2.4 GHz network name (SSID) and try again.");
+        if (sc === 0x0003) throw new Error("Wrong Wi-Fi password or Nest Guard could not authenticate with your router.");
+        if (sc === 0x0004) throw new Error("Nest Guard connected to Wi-Fi but did not receive an IP address from your router.");
+        if (sc === 0x0008) throw new Error("Nest Guard's saved Wi-Fi list is full. Factory-reset the Guard and try again.");
+        throw new Error("Guard could not join that Wi-Fi network (status 0x" + sc.toString(16) + "). Check the 2.4 GHz Wi-Fi name and password.");
       }
       throw new Error(name + " failed (Weave status 0x" + sp.toString(16) + " / 0x" + sc.toString(16) + ").");
     }
@@ -2582,7 +2592,7 @@ async function runWebBleProvision() {
   let transport = null;
   try {
     const device = await runStep(prog, "Select Nest Guard in the Bluetooth picker", () =>
-      navigator.bluetooth.requestDevice({ filters: [{ services: [WOBLE_SVC_UUID] }] }));
+      navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [WOBLE_SVC_UUID] }));
     transport = new WebBleWoBleTransport(device);
     await runStep(prog, "Connect & complete WoBLE handshake", () => transport.connect());
 
@@ -2625,10 +2635,15 @@ async function runWebBleProvision() {
       return id;
     });
 
-    await runStep(prog, "Test Wi-Fi connectivity (up to 45 seconds)", () => {
+    await runStep(prog, "Test Wi-Fi connectivity (up to 45 seconds)", async () => {
       const idLe = new Uint8Array(4);
       new DataView(idLe.buffer).setUint32(0, netId, true);
-      return executeBleWeaveRequest(transport, session, "TestConnectivity", 0x00000003, 9, idLe, 45000);
+      try {
+        return await executeBleWeaveRequest(transport, session, "TestConnectivity", 0x00000003, 9, idLe, 45000);
+      } catch (err) {
+        try { await executeBleWeaveRequest(transport, session, "RemoveNetwork", 0x00000003, 6, idLe, 6000); } catch (_) {}
+        throw err;
+      }
     });
 
     const nodeHex = peerNode.toString(16).padStart(16, "0");

@@ -213,7 +213,7 @@ struct SettingsView: View {
                 }
 
                 Section("About") {
-                    LabeledContent("App Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0")
+                    LabeledContent("App Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.1")
                     LabeledContent("Live Stream", value: store.sseConnected ? "Connected" : "Disconnected")
                 }
             }

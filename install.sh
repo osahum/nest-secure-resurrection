@@ -19,7 +19,7 @@
 set -euo pipefail
 
 REPO_SLUG="${NSR_REPO:-osahum/nest-secure-resurrection}"
-REPO_REF="${NSR_REF:-main}"
+REPO_REF="${NSR_REF:-v1.1.1}"
 TARGET_DIR="${NSR_INSTALL_PATH:-/opt/nest-secure-resurrection}"
 API_PORT_DEFAULT="8420"
 HOMEKIT_PORT_DEFAULT="51826"
@@ -283,27 +283,47 @@ set -a
 source ./.env
 set +a
 
+compose_version_at_least() {
+  local req_maj="$1" req_min="$2" raw="" clean="" maj=0 min=0
+  raw="$(docker compose version --short 2>/dev/null || docker compose version 2>/dev/null || true)"
+  clean="$(printf '%s' "$raw" | sed -n 's/.*[^0-9]\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p; s/^v*\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1)"
+  [[ -n "$clean" ]] || return 1
+  maj="${clean%%.*}"
+  min="${clean#*.}"
+  if (( maj > req_maj )) || (( maj == req_maj && min >= req_min )); then
+    return 0
+  fi
+  return 1
+}
+
 # Optional Apple HomeKit Bridge overlay (Docker Compose host-network mode for mDNS)
-if ! is_truthy "${NSR_HOMEKIT_ENABLED:-0}"; then
+# Only prompt once unless NSR_HOMEKIT_ENABLED is not yet recorded in .env.
+if ! grep -qE '^NSR_HOMEKIT_ENABLED=' .env 2>/dev/null; then
   say
   say "Optional: Apple HomeKit Bridge exposes Nest Guard and Nest Detect sensors"
   say "natively in Apple Home & Siri over your local LAN (no cloud required)."
   if ask_yes_no "Enable the Apple HomeKit Bridge in Docker Compose?"; then
-    if [[ -n "${COMPOSE_FILE:-}" ]]; then
-      case ":${COMPOSE_FILE}:" in
-        *:docker-compose.homekit.yml:*) ;;
-        *) upsert_env_var "COMPOSE_FILE" "${COMPOSE_FILE}:docker-compose.homekit.yml" ;;
-      esac
+    if ! compose_version_at_least 2 24; then
+      warn "Docker Compose v2.24 or newer is required for docker-compose.homekit.yml (found: $(docker compose version --short 2>/dev/null || echo unknown))."
+      warn "Update docker-compose-plugin first, then enable HomeKit in ${PROJECT_DIR}/.env."
+      upsert_env_var "NSR_HOMEKIT_ENABLED" "0"
     else
-      upsert_env_var "COMPOSE_FILE" "docker-compose.yml:docker-compose.homekit.yml"
+      if [[ -n "${COMPOSE_FILE:-}" ]]; then
+        case ":${COMPOSE_FILE}:" in
+          *:docker-compose.homekit.yml:*) ;;
+          *) upsert_env_var "COMPOSE_FILE" "${COMPOSE_FILE}:docker-compose.homekit.yml" ;;
+        esac
+      else
+        upsert_env_var "COMPOSE_FILE" "docker-compose.yml:docker-compose.homekit.yml"
+      fi
+      upsert_env_var "NSR_HOMEKIT_ENABLED" "1"
+      say "Enabled Apple HomeKit Bridge in ${PROJECT_DIR}/.env (docker-compose.homekit.yml)."
     fi
-    upsert_env_var "NSR_HOMEKIT_ENABLED" "1"
-    if [[ -z "${NSR_DIRECTORY_PORT:-}" || "${NSR_DIRECTORY_PORT:-}" == "11095" ]]; then
-      upsert_env_var "NSR_DIRECTORY_PORT" "11096"
-    fi
-    upsert_env_var "NSR_GATEWAY_PORT" "11095"
-    say "Enabled Apple HomeKit Bridge in ${PROJECT_DIR}/.env (docker-compose.homekit.yml)."
+  else
+    upsert_env_var "NSR_HOMEKIT_ENABLED" "0"
   fi
+elif is_truthy "${NSR_HOMEKIT_ENABLED:-0}" && ! compose_version_at_least 2 24; then
+  die "docker-compose.homekit.yml requires Docker Compose v2.24+ (found: $(docker compose version --short 2>/dev/null || echo unknown)). Upgrade docker-compose-plugin or set NSR_HOMEKIT_ENABLED=0 in ${PROJECT_DIR}/.env."
 fi
 
 set -a
@@ -319,15 +339,10 @@ if is_truthy "${NSR_HOMEKIT_ENABLED:-0}"; then
   HOMEKIT_ENABLED="1"
 fi
 HOMEKIT_PORT="${NSR_HOMEKIT_PORT:-$HOMEKIT_PORT_DEFAULT}"
-if [[ "$HOMEKIT_ENABLED" == "1" ]]; then
-  DIR_PORT="${NSR_DIRECTORY_PORT:-11096}"
-  GW_PORT="${NSR_GATEWAY_PORT:-11095}"
-else
-  DIR_PORT="${NSR_DIRECTORY_PORT:-11095}"
-  GW_PORT="${NSR_GATEWAY_PORT:-11096}"
-fi
+GW_PORT="${NSR_GATEWAY_PORT:-11095}"
+DIR_PORT="${NSR_DIRECTORY_PORT:-11096}"
 PAIR_PORT="${NSR_PAIRING_PORT:-11097}"
-WEAVE_PORTS="$(unique_ports "$DIR_PORT" "$GW_PORT" "$PAIR_PORT")"
+WEAVE_PORTS="$(unique_ports "$GW_PORT" "$DIR_PORT" "$PAIR_PORT")"
 
 # ── 5. Firewall auto-helper (ufw / firewalld) ────────────────────────────────
 FIREWALL_CONFIGURED="0"

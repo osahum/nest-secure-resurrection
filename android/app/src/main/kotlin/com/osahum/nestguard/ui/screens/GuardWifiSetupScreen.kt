@@ -42,15 +42,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -61,11 +58,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.osahum.nestguard.data.GuardBleDiscovery
-import com.osahum.nestguard.data.GuardBleProvisionResult
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.osahum.nestguard.data.GuardBleProvisionStage
-import com.osahum.nestguard.data.GuardBleProvisioner
 import com.osahum.nestguard.data.PairingQrPayload
+import com.osahum.nestguard.ui.GuardWifiSetupViewModel
 import com.osahum.nestguard.ui.components.NestGroupCard
 import com.osahum.nestguard.ui.components.NestGuardArtwork
 import com.osahum.nestguard.ui.components.NestInsetDivider
@@ -83,11 +79,6 @@ import com.osahum.nestguard.ui.theme.NestAmber
 import com.osahum.nestguard.ui.theme.NestCrimson
 import com.osahum.nestguard.ui.theme.NestHome
 import com.osahum.nestguard.ui.theme.NestSage
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private fun requiredBlePermissions(): Array<String> =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -109,121 +100,66 @@ fun GuardWifiSetupScreen(
     onBack: () -> Unit,
     onScanPairingQr: (PairingQrPayload) -> Unit,
     modifier: Modifier = Modifier,
+    vm: GuardWifiSetupViewModel = viewModel(),
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val provisioner = remember(context) { GuardBleProvisioner(context.applicationContext) }
+    val view = LocalView.current
 
-    var scanning by remember { mutableStateOf(false) }
-    var discovered by remember { mutableStateOf<List<GuardBleDiscovery>>(emptyList()) }
-    var selectedGuard by remember { mutableStateOf<GuardBleDiscovery?>(null) }
-
-    var entryKey by remember { mutableStateOf("") }
-    var wifiSsid by remember { mutableStateOf("") }
-    var wifiPassword by remember { mutableStateOf("") }
-    var revealWifiPass by remember { mutableStateOf(false) }
-
-    var provisioning by remember { mutableStateOf(false) }
-    var activeStage by remember { mutableStateOf<GuardBleProvisionStage?>(null) }
-    var result by remember { mutableStateOf<GuardBleProvisionResult?>(null) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var copiedHint by remember { mutableStateOf<String?>(null) }
-    var activeJob by remember { mutableStateOf<Job?>(null) }
-
-    DisposableEffect(Unit) {
-        onDispose { activeJob?.cancel() }
+    // Keep the screen awake during the Bluetooth & 45-second Wi-Fi connectivity test.
+    DisposableEffect(view, vm.provisioning) {
+        if (vm.provisioning) {
+            view.keepScreenOn = true
+        }
+        onDispose {
+            view.keepScreenOn = false
+        }
     }
 
     val launchQrScanner = rememberPairingQrScanner(
         onParsed = { payload ->
+            vm.cancelActive()
             onScanPairingQr(payload)
             onBack()
         },
-        onError = { msg -> errorMessage = msg },
+        onError = { msg -> vm.errorMessage = msg },
     )
-
-    fun startScan() {
-        activeJob?.cancel()
-        errorMessage = null
-        scanning = true
-        discovered = emptyList()
-        activeJob = scope.launch {
-            try {
-                val found = withContext(Dispatchers.IO) {
-                    provisioner.scanForGuards(durationMs = 10_000L) { live ->
-                        scope.launch(Dispatchers.Main) {
-                            discovered = live
-                        }
-                    }
-                }
-                discovered = found
-                if (found.size == 1 && selectedGuard == null) {
-                    selectedGuard = found.first()
-                } else if (found.isEmpty()) {
-                    errorMessage = "No Nest Guard found over Bluetooth. Make sure it is plugged in, nearby, and press its center button to wake it up."
-                }
-            } catch (_: CancellationException) {
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "Bluetooth scan failed."
-            } finally {
-                scanning = false
-            }
-        }
-    }
 
     val blePermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { grants ->
         if (grants.values.all { it }) {
-            startScan()
+            vm.startScan()
         } else {
-            errorMessage = "Bluetooth permission is required to find and set up your Nest Guard."
+            vm.errorMessage = "Bluetooth permission is required to find and set up your Nest Guard."
         }
     }
 
     fun requestPermissionsAndScan() {
         if (hasBlePermissions(context)) {
-            startScan()
+            vm.startScan()
         } else {
             blePermLauncher.launch(requiredBlePermissions())
-        }
-    }
-
-    fun startProvisioning() {
-        val target = selectedGuard ?: return
-        activeJob?.cancel()
-        errorMessage = null
-        provisioning = true
-        activeStage = GuardBleProvisionStage.CONNECTING
-        activeJob = scope.launch {
-            try {
-                val res = withContext(Dispatchers.IO) {
-                    provisioner.provisionWifi(
-                        deviceAddress = target.address,
-                        peerNodeId = target.nodeId,
-                        entryKey = entryKey,
-                        ssid = wifiSsid,
-                        wifiPassword = wifiPassword,
-                        onStage = { st ->
-                            scope.launch(Dispatchers.Main) { activeStage = st }
-                        },
-                    )
-                }
-                result = res
-            } catch (_: CancellationException) {
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "Could not provision Wi-Fi on Nest Guard."
-            } finally {
-                provisioning = false
-            }
         }
     }
 
     fun copyText(label: String, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
-        copiedHint = "$label copied"
+        vm.copiedHint = "$label copied"
     }
+
+    val scanning = vm.scanning
+    val discovered = vm.discovered
+    val selectedGuard = vm.selectedGuard
+    val entryKey = vm.entryKey
+    val wifiSsid = vm.wifiSsid
+    val wifiPassword = vm.wifiPassword
+    val revealWifiPass = vm.revealWifiPass
+    val provisioning = vm.provisioning
+    val activeStage = vm.activeStage
+    val result = vm.result
+    val errorMessage = vm.errorMessage
+    val copiedHint = vm.copiedHint
 
     val currentStep = when {
         result != null -> 4
@@ -236,7 +172,7 @@ fun GuardWifiSetupScreen(
         title = "Guard Wi-Fi setup",
         subtitle = "Factory-reset Nest Guard over Bluetooth",
         onBack = {
-            activeJob?.cancel()
+            vm.cancelActive()
             onBack()
         },
         modifier = modifier,
@@ -329,9 +265,8 @@ fun GuardWifiSetupScreen(
                                     NestStatusPill(text = "${guard.rssi} dBm", tint = NestSage, dot = false)
                                 },
                                 onClick = {
-                                    activeJob?.cancel()
-                                    scanning = false
-                                    selectedGuard = guard
+                                    vm.cancelActive()
+                                    vm.selectedGuard = guard
                                 },
                             )
                         }
@@ -352,8 +287,7 @@ fun GuardWifiSetupScreen(
                             NestTextAction(
                                 text = "Change",
                                 onClick = {
-                                    selectedGuard = null
-                                    errorMessage = null
+                                    vm.resetSelection()
                                 },
                             )
                         },
@@ -373,7 +307,7 @@ fun GuardWifiSetupScreen(
                         OutlinedTextField(
                             value = entryKey,
                             onValueChange = { raw ->
-                                entryKey = raw.filter { it.isLetterOrDigit() }.uppercase().take(6)
+                                vm.entryKey = raw.filter { it.isLetterOrDigit() }.uppercase().take(6)
                             },
                             textStyle = codeStyle,
                             placeholder = {
@@ -408,7 +342,7 @@ fun GuardWifiSetupScreen(
                     ) {
                         OutlinedTextField(
                             value = wifiSsid,
-                            onValueChange = { wifiSsid = it.take(32) },
+                            onValueChange = { vm.wifiSsid = it.take(32) },
                             label = { Text("Wi-Fi network name (SSID)") },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
@@ -416,14 +350,14 @@ fun GuardWifiSetupScreen(
                         )
                         OutlinedTextField(
                             value = wifiPassword,
-                            onValueChange = { wifiPassword = it.take(63) },
+                            onValueChange = { vm.wifiPassword = it.take(63) },
                             label = { Text("Wi-Fi password") },
                             singleLine = true,
                             shape = RoundedCornerShape(16.dp),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             visualTransformation = if (revealWifiPass) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
-                                IconButton(onClick = { revealWifiPass = !revealWifiPass }) {
+                                IconButton(onClick = { vm.revealWifiPass = !vm.revealWifiPass }) {
                                     Icon(
                                         imageVector = if (revealWifiPass) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                         contentDescription = if (revealWifiPass) "Hide password" else "Show password",
@@ -445,7 +379,7 @@ fun GuardWifiSetupScreen(
                 NestPrimaryButton(
                     text = "Connect Guard to Wi-Fi",
                     enabled = canStart,
-                    onClick = { startProvisioning() },
+                    onClick = { vm.startProvisioning() },
                 )
             }
 
@@ -523,6 +457,11 @@ fun GuardWifiSetupScreen(
                         }
                     }
                 }
+                Spacer(Modifier.height(8.dp))
+                NestSecondaryButton(
+                    text = "Cancel setup",
+                    onClick = { vm.cancelActive() },
+                )
             }
 
             else -> {

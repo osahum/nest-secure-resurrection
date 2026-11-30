@@ -34,7 +34,27 @@ public enum GuardBLEProvisionError: Error, LocalizedError, Equatable, Sendable {
         case .authenticationFailed(let msg): return msg
         case .exchangeError(let msg): return msg
         case .statusReport(let profile, let code):
-            return String(format: "Weave StatusReport error profile=0x%08x code=0x%04x", profile, code)
+            if profile == 0x00000004 {
+                return "Wrong 6-character Entry Key or authentication rejected. Check the label on the bottom of your Nest Guard."
+            }
+            if profile == 0x00000003 {
+                switch code {
+                case 0x0002:
+                    return "Wi-Fi network not found. Check your 2.4 GHz network name (SSID) and try again."
+                case 0x0003:
+                    return "Wrong Wi-Fi password or Nest Guard could not authenticate with your router."
+                case 0x0004:
+                    return "Nest Guard connected to Wi-Fi but did not receive an IP address from your router."
+                case 0x0008:
+                    return "Nest Guard's saved Wi-Fi list is full. Factory-reset the Guard and try again."
+                default:
+                    return String(
+                        format: "Nest Guard could not join that Wi-Fi network (code 0x%04x). Check the 2.4 GHz Wi-Fi name and password.",
+                        code
+                    )
+                }
+            }
+            return String(format: "Nest Guard returned an error (profile 0x%08x, code 0x%04x).", profile, code)
         case .timeout(let msg): return msg
         case .disconnected: return "Nest Guard disconnected during setup."
         }
@@ -684,7 +704,7 @@ public enum WeaveProtocolHelpers {
 
 // MARK: - Weave Session Framing & Encryption
 
-public final class WeaveSession {
+public final class WeaveSession: @unchecked Sendable {
     public let localNode: UInt64
     public let peerNode: UInt64
     public let sessionKeyID: UInt16
@@ -841,6 +861,22 @@ public final class WeaveSession {
         }
         guard decoded.eid == expectedEID else {
             throw GuardBLEProvisionError.exchangeError("PASE response exchange mismatch")
+        }
+        if decoded.prof == 0 && decoded.mtype == 1 {
+            if decoded.body.count >= 6 {
+                let b = Array(decoded.body)
+                let srProf = UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24)
+                let srCode = UInt16(b[4]) | (UInt16(b[5]) << 8)
+                if srProf == 0x00000004 || srProf == 0 {
+                    throw GuardBLEProvisionError.authenticationFailed(
+                        "Wrong 6-character Entry Key. Check the label on the bottom of your Nest Guard."
+                    )
+                }
+                throw GuardBLEProvisionError.statusReport(profile: srProf, code: srCode)
+            }
+            throw GuardBLEProvisionError.authenticationFailed(
+                "Wrong 6-character Entry Key. Check the label on the bottom of your Nest Guard."
+            )
         }
         guard decoded.prof == 0x00000004 && expectedTypes.contains(decoded.mtype) else {
             throw GuardBLEProvisionError.exchangeError("Unexpected PASE response profile or message type")
@@ -1002,7 +1038,7 @@ public final class WoBLEFramer {
 
 // MARK: - PASE Initiator State Machine
 
-public final class PASEInitiator {
+public final class PASEInitiator: @unchecked Sendable {
     public let session: WeaveSession
     public let paseEID: UInt16
     private let entryCode: Data

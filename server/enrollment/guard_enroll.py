@@ -82,7 +82,11 @@ def validate_service_config(sc_path: Path, weave_tool: str = WEAVE_TOOL) -> byte
     for expected in expected_tokens:
         if expected not in lowered:
             raise RuntimeError(f"service-config missing {expected!r}:\n{proc.stdout}")
-    if "11096" in lowered:
+    expected_dir_port = os.environ.get("NSR_DIRECTORY_PORT", "").strip()
+    if expected_dir_port and expected_dir_port != "11095":
+        if expected_dir_port not in lowered:
+            raise RuntimeError(f"service-config missing expected directory port {expected_dir_port}:\n{proc.stdout}")
+    elif "11096" in lowered:
         raise RuntimeError(f"service-config still references legacy port 11096:\n{proc.stdout}")
     return raw
 

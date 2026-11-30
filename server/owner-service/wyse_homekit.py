@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Local Apple HomeKit (HAP) bridge for Nest Guard and Nest Detect sensors.
 
-Exposes Nest Guard as a HomeKit SecuritySystem + MotionSensor + BatteryService +
-Home Motion / Glass Break switches, and each paired Nest Detect as a ContactSensor
-(for DOOR/WINDOW) + MotionSensor + Pathlight Lightbulb (with brightness dimmer) +
-Quiet Open / Open Chime / Motion Sensor switches + BatteryService over LAN mDNS
-(`_hap._tcp`) using HAP-python.
+Exposes clean, standard HomeKit security & sensor accessories:
+- Nest Guard: SecuritySystem + MotionSensor + BatteryService
+- Nest Detect (DOOR/WINDOW): ContactSensor + MotionSensor + BatteryService
+- Nest Detect (WALL): MotionSensor + BatteryService
 
 Zero cloud dependencies, zero Apple Developer account required, opt-in via
-`NSR_HOMEKIT_ENABLED=1`.
+`NSR_HOMEKIT_ENABLED=1`. Detailed sensor settings (Pathlight, Chime, Quiet Open,
+Passcodes) stay in the companion iOS/Android apps so Apple Home stays uncluttered.
 """
 
 from __future__ import annotations
@@ -43,8 +43,6 @@ HAP_SEC_ALARM_TRIGGERED = 4
 HAP_BATTERY_NOT_CHARGING = 0
 HAP_BATTERY_CHARGING = 1
 HAP_BATTERY_NOT_CHARGEABLE = 2
-
-_PATHLIGHT_MODE_TO_PCT = {"OFF": 0, "LOW": 33, "MEDIUM": 66, "HIGH": 100}
 
 # Invalid HomeKit setup codes banned by Apple HAP spec §5.6.2
 _BANNED_SETUP_CODES = frozenset(
@@ -135,18 +133,6 @@ def build_homekit_setup_uri(
     return f"X-HM://{_encode_base36(payload, width=9)}{clean_id}"
 
 
-def pathlight_pct_to_mode(pct: int) -> tuple[str, int]:
-    """Convert HomeKit Lightbulb Brightness (0..100) to Detect Pathlight (mode, wire_val)."""
-    val = max(0, min(100, int(pct)))
-    if val <= 0:
-        return ("OFF", 1)
-    if val <= 40:
-        return ("LOW", 2)
-    if val <= 75:
-        return ("MEDIUM", 3)
-    return ("HIGH", 4)
-
-
 def _env_truthy(name: str, default: bool = False) -> bool:
     raw = os.environ.get(name)
     if raw is None or not raw.strip():
@@ -216,7 +202,6 @@ def map_guard_status_to_homekit(status: dict[str, Any]) -> dict[str, Any]:
     low_battery = 1 if (bat_health in ("LOW", "VERY_LOW", "CRITICAL") or bat_pct <= 20) else 0
     charging_state = HAP_BATTERY_CHARGING if (ac_present or charging) else HAP_BATTERY_NOT_CHARGING
 
-    opts = status.get("guard_options") or {}
     dev = status.get("device") or {}
     label = str(dev.get("guard_label") or "Nest Guard").strip() or "Nest Guard"
     serial = str(dev.get("serial_number") or dev.get("node_id") or "NEST-GUARD").strip()
@@ -231,8 +216,6 @@ def map_guard_status_to_homekit(status: dict[str, Any]) -> dict[str, Any]:
         "status_fault": 0 if (online and not blocking) else 1,
         "status_tampered": 1 if tampered else 0,
         "motion_detected": bool(status.get("ambient_motion_detected")),
-        "home_motion_enabled": bool(opts.get("home_motion_enabled", False)),
-        "glass_break_enabled": bool(opts.get("away_glass_break_enabled", True)),
         "battery_level": bat_pct,
         "charging_state": charging_state,
         "status_low_battery": low_battery,
@@ -254,7 +237,7 @@ def _estimate_detect_battery_pct(detect: dict[str, Any]) -> int:
 
 
 def map_detect_to_homekit(detect: dict[str, Any]) -> dict[str, Any]:
-    """Map one normalized Nest Detect dict into HomeKit sensor & control values."""
+    """Map one normalized Nest Detect dict into HomeKit sensor characteristic values."""
     node_id = str(detect.get("node_id") or "").lower().strip()
     placement = str(detect.get("placement") or "DOOR").upper()
     name = str(detect.get("fixture_label") or detect.get("where_label") or f"Nest Detect {node_id[-4:]}").strip()
@@ -269,10 +252,6 @@ def map_detect_to_homekit(detect: dict[str, Any]) -> dict[str, Any]:
     health = str(detect.get("battery_health") or detect.get("battery_status") or "OK").upper()
     low_battery = 1 if (health != "OK" or bool(detect.get("battery_degraded"))) else 0
 
-    pl_mode = str(detect.get("pathlight_mode") or "LOW").upper()
-    pl_pct = _PATHLIGHT_MODE_TO_PCT.get(pl_mode, 33)
-    chime_mode = str(detect.get("chime_mode") or "SINGLE").upper()
-
     return {
         "node_id": node_id,
         "name": name,
@@ -284,11 +263,6 @@ def map_detect_to_homekit(detect: dict[str, Any]) -> dict[str, Any]:
         "motion_detected": motion_detected,
         "status_active": online,
         "status_tampered": tampered,
-        "pathlight_on": pl_pct > 0,
-        "pathlight_brightness": pl_pct,
-        "quiet_open_enabled": bool(detect.get("quiet_open_enabled", True)),
-        "chime_enabled": chime_mode != "OFF",
-        "motion_enabled": bool(detect.get("motion_enabled", True)),
         "battery_level": _estimate_detect_battery_pct(detect),
         "charging_state": HAP_BATTERY_NOT_CHARGEABLE,
         "status_low_battery": low_battery,
@@ -316,22 +290,13 @@ def deterministic_aid(key: str) -> int:
 if HAP_AVAILABLE:
 
     class NestGuardHomeKitAccessory(Accessory):  # type: ignore[misc]
-        """HomeKit SecuritySystem + MotionSensor + Guard option switches + BatteryService."""
+        """Clean HomeKit SecuritySystem + MotionSensor + BatteryService for Nest Guard."""
 
         category = CATEGORY_ALARM_SYSTEM
 
-        def __init__(
-            self,
-            driver: Any,
-            display_name: str,
-            aid: int,
-            on_target_state: Any,
-            on_guard_option: Any,
-            initial: dict[str, Any],
-        ):
+        def __init__(self, driver: Any, display_name: str, aid: int, on_target_state: Any, initial: dict[str, Any]):
             super().__init__(driver, display_name, aid=aid)
             self._on_target_state = on_target_state
-            self._on_guard_option = on_guard_option
             self.set_info_service(
                 firmware_revision=initial["firmware"],
                 manufacturer="Nest",
@@ -341,9 +306,8 @@ if HAP_AVAILABLE:
 
             sec = self.add_preload_service(
                 "SecuritySystem",
-                chars=["SecuritySystemCurrentState", "SecuritySystemTargetState", "StatusFault", "StatusTampered", "Name"],
+                chars=["SecuritySystemCurrentState", "SecuritySystemTargetState", "StatusFault", "StatusTampered"],
             )
-            sec.configure_char("Name", value=display_name)
             self._cur_state = sec.configure_char("SecuritySystemCurrentState", value=initial["current_state"])
             self._tgt_state = sec.configure_char(
                 "SecuritySystemTargetState",
@@ -353,25 +317,8 @@ if HAP_AVAILABLE:
             self._fault = sec.configure_char("StatusFault", value=initial["status_fault"])
             self._tampered = sec.configure_char("StatusTampered", value=initial["status_tampered"])
 
-            mot = self.add_preload_service("MotionSensor", chars=["Name"])
-            mot.configure_char("Name", value="Guard Motion")
+            mot = self.add_preload_service("MotionSensor")
             self._motion = mot.configure_char("MotionDetected", value=initial["motion_detected"])
-
-            sw_home_mot = self.add_preload_service("Switch", chars=["Name"], unique_id="guard_home_motion")
-            sw_home_mot.configure_char("Name", value="Home Motion")
-            self._home_motion_sw = sw_home_mot.configure_char(
-                "On",
-                value=initial["home_motion_enabled"],
-                setter_callback=lambda val: self._on_guard_option("home_motion_enabled", bool(val)),
-            )
-
-            sw_glass = self.add_preload_service("Switch", chars=["Name"], unique_id="guard_glass_break")
-            sw_glass.configure_char("Name", value="Glass Break")
-            self._glass_break_sw = sw_glass.configure_char(
-                "On",
-                value=initial["glass_break_enabled"],
-                setter_callback=lambda val: self._on_guard_option("away_glass_break_enabled", bool(val)),
-            )
 
             bat = self.add_preload_service("BatteryService")
             self._bat_level = bat.configure_char("BatteryLevel", value=initial["battery_level"])
@@ -388,8 +335,6 @@ if HAP_AVAILABLE:
                 (self._fault, "status_fault"),
                 (self._tampered, "status_tampered"),
                 (self._motion, "motion_detected"),
-                (self._home_motion_sw, "home_motion_enabled"),
-                (self._glass_break_sw, "glass_break_enabled"),
                 (self._bat_level, "battery_level"),
                 (self._bat_charging, "charging_state"),
                 (self._bat_low, "status_low_battery"),
@@ -399,15 +344,12 @@ if HAP_AVAILABLE:
                     char.set_value(val)
 
     class NestDetectHomeKitAccessory(Accessory):  # type: ignore[misc]
-        """HomeKit ContactSensor + MotionSensor + Pathlight dimmer + switches + BatteryService."""
+        """Clean HomeKit ContactSensor (DOOR/WINDOW) + MotionSensor + BatteryService."""
 
         category = CATEGORY_SENSOR
 
-        def __init__(self, driver: Any, display_name: str, aid: int, on_detect_update: Any, initial: dict[str, Any]):
+        def __init__(self, driver: Any, display_name: str, aid: int, initial: dict[str, Any]):
             super().__init__(driver, display_name, aid=aid)
-            self._node_id = initial["node_id"]
-            self._on_detect_update = on_detect_update
-            self._last_nonzero_pl_pct = max(33, int(initial["pathlight_brightness"] or 33))
             self.set_info_service(
                 firmware_revision=initial["firmware"],
                 manufacturer="Nest",
@@ -419,15 +361,11 @@ if HAP_AVAILABLE:
             self._contact_active = None
             self._contact_tampered = None
             self._contact_low_bat = None
-            self._quiet_open_sw = None
-            self._chime_sw = None
-
             if initial["has_contact_sensor"]:
                 cs = self.add_preload_service(
                     "ContactSensor",
-                    chars=["ContactSensorState", "StatusActive", "StatusTampered", "StatusLowBattery", "Name"],
+                    chars=["ContactSensorState", "StatusActive", "StatusTampered", "StatusLowBattery"],
                 )
-                cs.configure_char("Name", value=display_name)
                 self._contact = cs.configure_char("ContactSensorState", value=initial["contact_state"])
                 self._contact_active = cs.configure_char("StatusActive", value=initial["status_active"])
                 self._contact_tampered = cs.configure_char("StatusTampered", value=initial["status_tampered"])
@@ -435,87 +373,24 @@ if HAP_AVAILABLE:
 
             ms = self.add_preload_service(
                 "MotionSensor",
-                chars=["MotionDetected", "StatusActive", "StatusTampered", "StatusLowBattery", "Name"],
+                chars=["MotionDetected", "StatusActive", "StatusTampered", "StatusLowBattery"],
             )
-            ms.configure_char("Name", value=f"{display_name} Motion")
             self._motion = ms.configure_char("MotionDetected", value=initial["motion_detected"])
             self._motion_active = ms.configure_char("StatusActive", value=initial["status_active"])
             self._motion_tampered = ms.configure_char("StatusTampered", value=initial["status_tampered"])
             self._motion_low_bat = ms.configure_char("StatusLowBattery", value=initial["status_low_battery"])
-
-            # Pathlight as native HomeKit dimmable Lightbulb (Off / Low / Medium / High)
-            pl = self.add_preload_service("Lightbulb", chars=["On", "Brightness", "Name"], unique_id="pathlight")
-            pl.configure_char("Name", value=f"{display_name} Pathlight")
-            self._pl_on = pl.configure_char(
-                "On",
-                value=initial["pathlight_on"],
-                setter_callback=self._handle_pathlight_on,
-            )
-            self._pl_brightness = pl.configure_char(
-                "Brightness",
-                value=initial["pathlight_brightness"],
-                setter_callback=self._handle_pathlight_brightness,
-            )
-
-            if initial["has_contact_sensor"]:
-                sw_qo = self.add_preload_service("Switch", chars=["Name"], unique_id="quiet_open")
-                sw_qo.configure_char("Name", value="Quiet Open")
-                self._quiet_open_sw = sw_qo.configure_char(
-                    "On",
-                    value=initial["quiet_open_enabled"],
-                    setter_callback=lambda val: self._on_detect_update(self._node_id, {"quiet_open_enabled": bool(val)}),
-                )
-
-                sw_chime = self.add_preload_service("Switch", chars=["Name"], unique_id="open_chime")
-                sw_chime.configure_char("Name", value="Open Chime")
-                self._chime_sw = sw_chime.configure_char(
-                    "On",
-                    value=initial["chime_enabled"],
-                    setter_callback=lambda val: self._on_detect_update(
-                        self._node_id,
-                        {"chime_mode": "SINGLE" if bool(val) else "OFF", "chime_sound": 1 if bool(val) else 0},
-                    ),
-                )
-
-            sw_mot = self.add_preload_service("Switch", chars=["Name"], unique_id="motion_enabled")
-            sw_mot.configure_char("Name", value="Motion Sensor")
-            self._motion_en_sw = sw_mot.configure_char(
-                "On",
-                value=initial["motion_enabled"],
-                setter_callback=lambda val: self._on_detect_update(self._node_id, {"motion_enabled": bool(val)}),
-            )
 
             bat = self.add_preload_service("BatteryService")
             self._bat_level = bat.configure_char("BatteryLevel", value=initial["battery_level"])
             self._bat_charging = bat.configure_char("ChargingState", value=initial["charging_state"])
             self._bat_low = bat.configure_char("StatusLowBattery", value=initial["status_low_battery"])
 
-        def _handle_pathlight_on(self, value: Any) -> None:
-            on = bool(value)
-            if not on:
-                self._on_detect_update(self._node_id, {"pathlight_mode": "OFF", "pathlight_brightness": 1})
-            else:
-                mode, wire = pathlight_pct_to_mode(self._last_nonzero_pl_pct)
-                self._on_detect_update(self._node_id, {"pathlight_mode": mode, "pathlight_brightness": wire})
-
-        def _handle_pathlight_brightness(self, value: Any) -> None:
-            pct = int(value)
-            if pct > 0:
-                self._last_nonzero_pl_pct = pct
-            mode, wire = pathlight_pct_to_mode(pct)
-            self._on_detect_update(self._node_id, {"pathlight_mode": mode, "pathlight_brightness": wire})
-
         def apply_state(self, mapped: dict[str, Any]) -> None:
-            if mapped["pathlight_brightness"] > 0:
-                self._last_nonzero_pl_pct = mapped["pathlight_brightness"]
             pairs: list[tuple[Any, Any]] = [
                 (self._motion, mapped["motion_detected"]),
                 (self._motion_active, mapped["status_active"]),
                 (self._motion_tampered, mapped["status_tampered"]),
                 (self._motion_low_bat, mapped["status_low_battery"]),
-                (self._pl_on, mapped["pathlight_on"]),
-                (self._pl_brightness, mapped["pathlight_brightness"]),
-                (self._motion_en_sw, mapped["motion_enabled"]),
                 (self._bat_level, mapped["battery_level"]),
                 (self._bat_charging, mapped["charging_state"]),
                 (self._bat_low, mapped["status_low_battery"]),
@@ -527,8 +402,6 @@ if HAP_AVAILABLE:
                         (self._contact_active, mapped["status_active"]),
                         (self._contact_tampered, mapped["status_tampered"]),
                         (self._contact_low_bat, mapped["status_low_battery"]),
-                        (self._quiet_open_sw, mapped["quiet_open_enabled"]),
-                        (self._chime_sw, mapped["chime_enabled"]),
                     ]
                 )
             for char, val in pairs:
@@ -692,7 +565,6 @@ class HomeKitBridge:
                     guard_mapped["name"],
                     aid=2,
                     on_target_state=self._handle_homekit_security_command,
-                    on_guard_option=self._handle_homekit_guard_option,
                     initial=guard_mapped,
                 )
                 bridge.add_accessory(guard_acc)
@@ -707,7 +579,6 @@ class HomeKitBridge:
                         driver,
                         dm["name"],
                         aid=deterministic_aid(f"detect:{nid}"),
-                        on_detect_update=self._handle_homekit_detect_update,
                         initial=dm,
                     )
                     bridge.add_accessory(acc)
@@ -823,59 +694,6 @@ class HomeKitBridge:
 
         threading.Thread(target=_dispatch, name="wyse-homekit-cmd", daemon=True).start()
 
-    def _handle_homekit_guard_option(self, option_key: str, value: bool) -> None:
-        """Toggle a Guard hardware option from an Apple Home switch."""
-        def _apply() -> None:
-            try:
-                with self.ctx._settings_lock:
-                    raw = self.api.load_settings_raw(self.ctx.settings_file)
-                    users = self.api._normalize_users_from_settings(raw)
-                    opts = self.api.normalize_guard_options(raw)
-                    opts[option_key] = bool(value)
-                    self.api.save_settings_with_users(self.ctx.settings_file, users, guard_options=opts)
-                print(f"[wyse-homekit] guard option {option_key}={value}", flush=True)
-                self.update_state(self.ctx.get_normalized_status(ingest_history=False))
-            except Exception as exc:
-                print(f"[wyse-homekit] guard option update failed: {exc}", flush=True)
-
-        threading.Thread(target=_apply, name="wyse-homekit-opt", daemon=True).start()
-
-    def _handle_homekit_detect_update(self, node_id: str, patch: dict[str, Any]) -> None:
-        """Update a Detect's Pathlight, Quiet Open, Open Chime, or Motion switch from Apple Home."""
-        nid = (node_id or "").lower().strip()
-        if not nid:
-            return
-
-        def _apply() -> None:
-            try:
-                with self.ctx._settings_lock:
-                    raw = self.api.load_settings_raw(self.ctx.settings_file)
-                    users = self.api._normalize_users_from_settings(raw)
-                    raw_detects = raw.get("detects") if isinstance(raw.get("detects"), list) else []
-                    detects = self.api._normalize_detects_from_settings(raw)
-                    cur_entry = next((d for d in detects if d["node_id"] == nid), None)
-                    if cur_entry is None:
-                        return
-                    merged = {**cur_entry, **patch, "node_id": nid}
-                    normalized = self.api.normalize_detect_entry(merged)
-                    # Preserve any extra experimental keys present on the raw JSON entry
-                    raw_match = next(
-                        (r for r in raw_detects if isinstance(r, dict) and str(r.get("node_id") or "").lower() == nid),
-                        None,
-                    )
-                    if isinstance(raw_match, dict):
-                        for k, v in raw_match.items():
-                            if k not in normalized:
-                                normalized[k] = v
-                    updated_list = [normalized if d["node_id"] == nid else d for d in detects]
-                    self.api.save_settings_with_users(self.ctx.settings_file, users, detects=updated_list)
-                print(f"[wyse-homekit] detect {nid} updated {patch}", flush=True)
-                self.update_state(self.ctx.get_normalized_status(ingest_history=False))
-            except Exception as exc:
-                print(f"[wyse-homekit] detect update failed: {exc}", flush=True)
-
-        threading.Thread(target=_apply, name="wyse-homekit-det", daemon=True).start()
-
     def update_state(self, status: dict[str, Any]) -> None:
         """Push live Guard & Detect updates to all HomeKit clients immediately."""
         with self._lock:
@@ -895,7 +713,6 @@ class HomeKitBridge:
                             self._driver,
                             dm["name"],
                             aid=deterministic_aid(f"detect:{nid}"),
-                            on_detect_update=self._handle_homekit_detect_update,
                             initial=dm,
                         )
                         self._bridge.add_accessory(new_acc)
@@ -941,28 +758,14 @@ class HomeKitBridge:
             {
                 "kind": "guard",
                 "name": guard_mapped["name"],
-                "services": [
-                    "SecuritySystem",
-                    "MotionSensor",
-                    "Home Motion Switch",
-                    "Glass Break Switch",
-                    "BatteryService",
-                ],
+                "services": ["SecuritySystem", "MotionSensor", "BatteryService"],
             }
         ]
         for det in cur.get("detects") or []:
             dm = map_detect_to_homekit(det)
-            svcs = ["MotionSensor", "Pathlight Lightbulb", "Motion Sensor Switch", "BatteryService"]
+            svcs = ["MotionSensor", "BatteryService"]
             if dm["has_contact_sensor"]:
-                svcs = [
-                    "ContactSensor",
-                    "MotionSensor",
-                    "Pathlight Lightbulb",
-                    "Quiet Open Switch",
-                    "Open Chime Switch",
-                    "Motion Sensor Switch",
-                    "BatteryService",
-                ]
+                svcs.insert(0, "ContactSensor")
             accessories.append(
                 {
                     "kind": "detect",

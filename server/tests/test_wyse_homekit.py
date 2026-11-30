@@ -109,10 +109,6 @@ class HomeKitBridgeTests(unittest.TestCase):
         self.assertEqual(hk.hap_target_state_to_arm_mode(hk.HAP_SEC_NIGHT_ARM), 2)
         self.assertEqual(hk.hap_target_state_to_arm_mode(hk.HAP_SEC_AWAY_ARM), 3)
         self.assertIsNone(hk.hap_target_state_to_arm_mode(99))
-        self.assertEqual(hk.pathlight_pct_to_mode(0), ("OFF", 1))
-        self.assertEqual(hk.pathlight_pct_to_mode(33), ("LOW", 2))
-        self.assertEqual(hk.pathlight_pct_to_mode(66), ("MEDIUM", 3))
-        self.assertEqual(hk.pathlight_pct_to_mode(100), ("HIGH", 4))
 
     def test_homekit_api_endpoints_and_reset_pairing(self) -> None:
         with tempfile.TemporaryDirectory() as td:

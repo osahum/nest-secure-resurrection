@@ -96,6 +96,7 @@ class GuardApiClient {
         role: String,
         pin: String,
         schedule: UserSchedule = UserSchedule(),
+        authPin: String? = null,
     ): GuardUser = withContext(Dispatchers.IO) {
         @Serializable
         data class Req(
@@ -104,10 +105,11 @@ class GuardApiClient {
             val pin: String,
             val enabled: Boolean = true,
             val schedule: UserSchedule,
+            val auth_pin: String? = null,
         )
         @Serializable
         data class Resp(val user: GuardUser)
-        val body = json.encodeToString(Req.serializer(), Req(name, role, pin, true, schedule)).toRequestBody(jsonMedia)
+        val body = json.encodeToString(Req.serializer(), Req(name, role, pin, true, schedule, authPin)).toRequestBody(jsonMedia)
         executeJson<Resp>(authedBuilder(cfg, "/api/v1/users").post(body).build()).user
     }
 
@@ -119,6 +121,7 @@ class GuardApiClient {
         pin: String? = null,
         enabled: Boolean? = null,
         schedule: UserSchedule? = null,
+        authPin: String? = null,
     ): GuardUser = withContext(Dispatchers.IO) {
         @Serializable
         data class Req(
@@ -127,15 +130,21 @@ class GuardApiClient {
             val pin: String? = null,
             val enabled: Boolean? = null,
             val schedule: UserSchedule? = null,
+            val auth_pin: String? = null,
         )
         @Serializable
         data class Resp(val user: GuardUser)
-        val body = json.encodeToString(Req.serializer(), Req(name, role, pin, enabled, schedule)).toRequestBody(jsonMedia)
+        val body = json.encodeToString(Req.serializer(), Req(name, role, pin, enabled, schedule, authPin)).toRequestBody(jsonMedia)
         executeJson<Resp>(authedBuilder(cfg, "/api/v1/users/$userId").put(body).build()).user
     }
 
-    suspend fun deleteUser(cfg: ServerConfig, userId: String) = withContext(Dispatchers.IO) {
-        executeRaw(authedBuilder(cfg, "/api/v1/users/$userId").delete().build())
+    suspend fun deleteUser(cfg: ServerConfig, userId: String, authPin: String? = null) = withContext(Dispatchers.IO) {
+        val builder = authedBuilder(cfg, "/api/v1/users/$userId")
+        val cleanAuth = authPin?.trim().orEmpty()
+        if (cleanAuth.isNotEmpty()) {
+            builder.header("X-Auth-Pin", cleanAuth)
+        }
+        executeRaw(builder.delete().build())
     }
 
     suspend fun updateSettings(

@@ -82,9 +82,9 @@ fun PasscodesScreen(
     tagsBusy: Boolean = false,
     errorMessage: String?,
     tagsError: String? = null,
-    onCreateUser: (name: String, role: String, pin: String, schedule: UserSchedule) -> Unit,
-    onUpdateUser: (id: String, name: String, role: String, pin: String?, enabled: Boolean, schedule: UserSchedule?) -> Unit,
-    onDeleteUser: (id: String) -> Unit,
+    onCreateUser: (name: String, role: String, pin: String, schedule: UserSchedule, authPin: String?) -> Unit,
+    onUpdateUser: (id: String, name: String, role: String, pin: String?, enabled: Boolean, schedule: UserSchedule?, authPin: String?) -> Unit,
+    onDeleteUser: (id: String, authPin: String?) -> Unit,
     onOpenAddTag: () -> Unit = {},
     onUpdateTag: (tokenId: String, label: String?, userId: String?, enabled: Boolean?) -> Unit = { _, _, _, _ -> },
     onDeleteTag: (tokenId: String) -> Unit = {},
@@ -180,13 +180,14 @@ fun PasscodesScreen(
     if (showAdd) {
         PersonEditorSheet(
             existing = null,
+            requiresMasterPin = users.isNotEmpty(),
             canRemove = false,
             busy = busy,
             onDismiss = { showAdd = false },
             onRemove = {},
-            onSave = { name, role, pin, _, schedule ->
+            onSave = { name, role, pin, _, schedule, authPin ->
                 if (!pin.isNullOrBlank()) {
-                    onCreateUser(name, role, pin, schedule)
+                    onCreateUser(name, role, pin, schedule, authPin)
                 }
                 showAdd = false
             },
@@ -196,6 +197,7 @@ fun PasscodesScreen(
     editingUser?.let { target ->
         PersonEditorSheet(
             existing = target,
+            requiresMasterPin = true,
             canRemove = users.size > 1 && target.dictKey != 1,
             busy = busy,
             onDismiss = { editingUser = null },
@@ -203,25 +205,43 @@ fun PasscodesScreen(
                 editingUser = null
                 deletingUser = target
             },
-            onSave = { name, role, pin, enabled, schedule ->
-                onUpdateUser(target.id, name, role, pin, enabled, schedule)
+            onSave = { name, role, pin, enabled, schedule, authPin ->
+                onUpdateUser(target.id, name, role, pin, enabled, schedule, authPin)
                 editingUser = null
             },
         )
     }
 
     deletingUser?.let { target ->
+        var confirmMasterPin by remember(target.id) { mutableStateOf("") }
+        val confirmPinOk = confirmMasterPin.length in 4..8 && confirmMasterPin.all { it.isDigit() }
         AlertDialog(
             onDismissRequest = { deletingUser = null },
             title = { Text("Remove ${target.name}?") },
-            text = { Text("Their passcode and any Nest Tags assigned to them will stop working on Nest Guard right away.") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Their passcode and any Nest Tags assigned to them will stop working on Nest Guard right away.")
+                    OutlinedTextField(
+                        value = confirmMasterPin,
+                        onValueChange = { if (it.length <= 8 && it.all { ch -> ch.isDigit() }) confirmMasterPin = it },
+                        label = { Text("Current master passcode") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
             confirmButton = {
                 NestTextAction(
                     text = "Remove",
-                    color = NestCrimson,
+                    color = if (confirmPinOk) NestCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
                     onClick = {
-                        onDeleteUser(target.id)
-                        deletingUser = null
+                        if (confirmPinOk) {
+                            onDeleteUser(target.id, confirmMasterPin)
+                            deletingUser = null
+                        }
                     },
                 )
             },
@@ -465,11 +485,12 @@ private fun roleLabel(role: String): String {
 @Composable
 private fun PersonEditorSheet(
     existing: GuardUser?,
+    requiresMasterPin: Boolean,
     canRemove: Boolean,
     busy: Boolean,
     onDismiss: () -> Unit,
     onRemove: () -> Unit,
-    onSave: (name: String, role: String, pin: String?, enabled: Boolean, schedule: UserSchedule) -> Unit,
+    onSave: (name: String, role: String, pin: String?, enabled: Boolean, schedule: UserSchedule, authPin: String?) -> Unit,
 ) {
     val isNew = existing == null
     val isOwner = existing != null && (existing.dictKey == 1 || existing.role.trim().equals("owner", ignoreCase = true))
@@ -479,6 +500,7 @@ private fun PersonEditorSheet(
     var name by remember { mutableStateOf(existing?.name ?: "") }
     var role by remember { mutableStateOf(existing?.role ?: "Guest") }
     var pin by remember { mutableStateOf("") }
+    var masterPin by remember { mutableStateOf("") }
     var enabled by remember { mutableStateOf(existing?.enabled ?: true) }
     var scheduled by remember { mutableStateOf(allowSchedule && initialSchedule.mode == "scheduled") }
     var days by remember { mutableStateOf(initialSchedule.days.toSet().ifEmpty { setOf(1, 2, 3, 4, 5) }) }
@@ -489,9 +511,10 @@ private fun PersonEditorSheet(
 
     val pinDigitsOk = pin.length in 4..8 && pin.all { it.isDigit() }
     val pinValid = if (isNew) pinDigitsOk else (pin.isEmpty() || pinDigitsOk)
+    val masterPinOk = !requiresMasterPin || (masterPin.length in 4..8 && masterPin.all { it.isDigit() })
     val datesValid = (startDate.isBlank() || DateShape.matches(startDate.trim())) &&
         (endDate.isBlank() || DateShape.matches(endDate.trim()))
-    val canSubmit = name.isNotBlank() && pinValid && (!scheduled || (days.isNotEmpty() && datesValid))
+    val canSubmit = name.isNotBlank() && pinValid && masterPinOk && (!scheduled || (days.isNotEmpty() && datesValid))
 
     val roleOptions = remember(existing?.id) {
         val base = listOf("Family", "Guest")
@@ -634,6 +657,21 @@ private fun PersonEditorSheet(
             )
         }
 
+        if (requiresMasterPin) {
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = masterPin,
+                onValueChange = { if (it.length <= 8 && it.all { ch -> ch.isDigit() }) masterPin = it },
+                label = { Text("Current master passcode") },
+                supportingText = { Text("Required to confirm passcode changes.") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         Spacer(Modifier.height(24.dp))
         NestPrimaryButton(
             text = if (isNew) "Add person" else "Save",
@@ -652,7 +690,14 @@ private fun PersonEditorSheet(
                 } else {
                     UserSchedule()
                 }
-                onSave(name.trim(), role.trim().ifEmpty { "Family" }, pin.ifBlank { null }, enabled, built)
+                onSave(
+                    name.trim(),
+                    role.trim().ifEmpty { "Family" },
+                    pin.ifBlank { null },
+                    enabled,
+                    built,
+                    masterPin.ifBlank { null },
+                )
             },
         )
         if (canRemove) {

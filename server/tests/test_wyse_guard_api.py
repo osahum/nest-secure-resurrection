@@ -181,6 +181,7 @@ class WyseGuardApiTests(unittest.TestCase):
                             "name": "Guest",
                             "role": "Guest",
                             "pin": "9876",
+                            "auth_pin": "5566",
                             "schedule": off_hours_schedule,
                         }
                     ).encode(),
@@ -755,7 +756,7 @@ class WyseGuardApiTests(unittest.TestCase):
                     f"{base}/api/v1/users",
                     method="POST",
                     headers=headers,
-                    data=json.dumps({"name": "Guest", "role": "Guest", "pin": "7788"}).encode(),
+                    data=json.dumps({"name": "Guest", "role": "Guest", "pin": "7788", "auth_pin": "5566"}).encode(),
                 )
                 with urllib.request.urlopen(req_u2) as resp:
                     u2 = json.loads(resp.read().decode())["user"]
@@ -808,7 +809,7 @@ class WyseGuardApiTests(unittest.TestCase):
                     f"{base}/api/v1/users/{u2['id']}",
                     method="PUT",
                     headers=headers,
-                    data=json.dumps({"enabled": False}).encode(),
+                    data=json.dumps({"enabled": False, "auth_pin": "5566"}).encode(),
                 )
                 with urllib.request.urlopen(req_pause) as resp:
                     self.assertEqual(resp.status, 200)
@@ -1024,20 +1025,19 @@ class WyseGuardApiTests(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     page_html = resp.read().decode("utf-8")
                 self.assertIn("Link Nest Guard to Google Home", page_html)
-                self.assertIn('type="password"', page_html)
-                self.assertIn('inputmode="numeric"', page_html)
+                self.assertIn('name="link_code"', page_html)
                 self.assertIn('action="/nestguard/ghome/oauth/authorize"', page_html)
                 self.assertIn('name="state" value="xyz123"', page_html)
                 self.assertNotIn(client_secret, page_html)
 
-                # 4. POST /ghome/oauth/authorize rejects wrong PIN & paused user PIN by re-rendering HTML
-                for bad_pin in ("0000", "9999"):
+                # 4. POST /ghome/oauth/authorize rejects raw keypad PIN & invalid link codes
+                for bad_code in ("5566", "XXXX-0000-YYYY-9999"):
                     form_data = urllib.parse.urlencode(
                         {
                             "client_id": client_id,
                             "redirect_uri": redirect_uri,
                             "state": "xyz123",
-                            "pin": bad_pin,
+                            "link_code": bad_code,
                         }
                     ).encode("utf-8")
                     req_bad_auth = urllib.request.Request(
@@ -1053,13 +1053,25 @@ class WyseGuardApiTests(unittest.TestCase):
                     self.assertIn('role="alert"', err_html)
                     self.assertNotIn("5566", err_html)
 
-                # 5. POST /ghome/oauth/authorize succeeds with valid PIN -> 302 with code & state
+                # 5. Mint a single-use link code via POST /api/v1/ghome/link-code -> 302 with code & state
+                req_lc = urllib.request.Request(
+                    f"{base}/api/v1/ghome/link-code",
+                    method="POST",
+                    headers={"Authorization": f"Bearer {ctx.token}", "Content-Type": "application/json"},
+                    data=b"{}",
+                )
+                with urllib.request.urlopen(req_lc) as resp:
+                    self.assertEqual(resp.status, 200)
+                    lc_body = json.loads(resp.read().decode("utf-8"))
+                link_code = lc_body["link_code"]
+                self.assertTrue(len(link_code) >= 16)
+
                 ok_form = urllib.parse.urlencode(
                     {
                         "client_id": client_id,
                         "redirect_uri": redirect_uri,
                         "state": "xyz123",
-                        "pin": "5566",
+                        "link_code": link_code,
                     }
                 ).encode("utf-8")
                 req_ok_auth = urllib.request.Request(
@@ -1077,6 +1089,17 @@ class WyseGuardApiTests(unittest.TestCase):
                 self.assertEqual(redir_qs["state"], ["xyz123"])
                 auth_code = redir_qs["code"][0]
                 self.assertTrue(len(auth_code) >= 20)
+
+                # Reusing the single-use link code must fail
+                req_reuse = urllib.request.Request(
+                    f"{base}/ghome/oauth/authorize",
+                    method="POST",
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    data=ok_form,
+                )
+                with no_redirect_opener.open(req_reuse) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn('role="alert"', resp.read().decode("utf-8"))
 
                 # 6. POST /ghome/oauth/token rejects wrong client secret
                 req_bad_secret = urllib.request.Request(
@@ -2991,7 +3014,7 @@ class WyseGuardApiTests(unittest.TestCase):
                             f"http://127.0.0.1:{port_off}/api/v1/users",
                             method="POST",
                             headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
-                            data=json.dumps({"name": f"Member{idx}", "role": "Family", "pin": f"{1000 + idx}"}).encode(),
+                            data=json.dumps({"name": f"Member{idx}", "role": "Family", "pin": f"{1000 + idx}", "auth_pin": "4321"}).encode(),
                         )
                         with urllib.request.urlopen(req) as resp:
                             self.assertEqual(resp.status, 201)
@@ -3091,6 +3114,165 @@ class WyseGuardApiTests(unittest.TestCase):
             decoded = api_mod.decode_detects_state(df, settings, None)
         self.assertTrue(decoded[0]["online"])
         self.assertEqual(decoded[0]["last_seen_utc"], fresh_ka)
+
+    def test_v103_security_and_setup_hardening(self) -> None:
+        # 1. Dockerfile runtime stage installs openssl for create_owner_pki_v2.py
+        repo_root = Path(__file__).resolve().parents[2]
+        dockerfile_text = (repo_root / "server" / "Dockerfile").read_text(encoding="utf-8")
+        runtime_stage = dockerfile_text.split("FROM ubuntu:22.04")[-1]
+        self.assertIn("openssl", runtime_stage)
+
+        # 2. enrollment.py accepts both --token-file and --out alias
+        import subprocess, sys
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db_path = root / "accounts.sqlite"
+            enroll_script = repo_root / "server" / "enrollment" / "enrollment.py"
+            subprocess.run([sys.executable, str(enroll_script), "--database", str(db_path), "init"], check=True)
+            tok1 = root / "tok1.txt"
+            subprocess.run(
+                [
+                    sys.executable, str(enroll_script), "--database", str(db_path), "issue",
+                    "--node", "18b4300000000001", "--fabric", "1122334455667788",
+                    "--service", "18b4300100000001", "--account", "home", "--token-file", str(tok1),
+                ],
+                check=True,
+            )
+            self.assertTrue(len(tok1.read_text(encoding="utf-8").strip()) == 64)
+
+            tok2 = root / "tok2.txt"
+            subprocess.run(
+                [
+                    sys.executable, str(enroll_script), "--database", str(db_path), "issue",
+                    "--node", "18b4300000000002", "--fabric", "1122334455667788",
+                    "--service", "18b4300100000001", "--account", "home", "--out", str(tok2),
+                ],
+                check=True,
+            )
+            self.assertTrue(len(tok2.read_text(encoding="utf-8").strip()) == 64)
+
+            # 3. History bad integers return 400 + Master Passcode required on user mutations + PIN lockout
+            state_file = root / "guard-wdm-state.json"
+            state_file.write_text(json.dumps(self._sample_snapshot()), encoding="utf-8")
+            settings_file = root / "guard-settings.json"
+            settings_file.write_text(json.dumps({"pin": "4321", "user_id": "18b4300000000001", "version": 1}), encoding="utf-8")
+            token_file = root / "api-token"
+            tok = api_mod.ensure_api_token(token_file)
+            ctx = api_mod.GuardApiContext(
+                state_file=state_file,
+                detects_state_file=root / "detects.json",
+                settings_file=settings_file,
+                token_file=token_file,
+                ghome_config_file=root / "ghome.json",
+                history_db=root / "history.sqlite3",
+                command_file=root / "cmd.json",
+                command_result_file=root / "cmd-res.json",
+                ghome_enabled=True,
+            )
+            ctx.ghome._pin_fail_delay_sec = 0.0
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), api_mod.make_handler(ctx))
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{port}"
+            auth_hdrs = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+            try:
+                # 3a. Bad /api/v1/history query params -> 400 Bad Request
+                with self.assertRaises(urllib.error.HTTPError) as e_hist:
+                    urllib.request.urlopen(urllib.request.Request(f"{base}/api/v1/history?limit=abc&days=xyz", headers=auth_hdrs))
+                self.assertEqual(e_hist.exception.code, 400)
+
+                # 3b. POST /api/v1/users without auth_pin -> 403 MASTER_PIN_REQUIRED
+                with self.assertRaises(urllib.error.HTTPError) as e_u1:
+                    urllib.request.urlopen(
+                        urllib.request.Request(
+                            f"{base}/api/v1/users",
+                            method="POST",
+                            headers=auth_hdrs,
+                            data=json.dumps({"name": "Attacker", "role": "Guest", "pin": "0000"}).encode(),
+                        )
+                    )
+                self.assertEqual(e_u1.exception.code, 403)
+                self.assertEqual(json.loads(e_u1.exception.read().decode())["outcome"], "MASTER_PIN_REQUIRED")
+
+                # 3c. PUT /api/v1/users/user_1 with wrong auth_pin -> 403 INVALID_MASTER_PIN
+                with self.assertRaises(urllib.error.HTTPError) as e_u2:
+                    urllib.request.urlopen(
+                        urllib.request.Request(
+                            f"{base}/api/v1/users/user_1",
+                            method="PUT",
+                            headers=auth_hdrs,
+                            data=json.dumps({"pin": "9999", "auth_pin": "0000"}).encode(),
+                        )
+                    )
+                self.assertEqual(e_u2.exception.code, 403)
+                self.assertEqual(json.loads(e_u2.exception.read().decode())["outcome"], "INVALID_MASTER_PIN")
+
+                # 3d. POST & DELETE succeed with valid auth_pin / X-Auth-Pin
+                with urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"{base}/api/v1/users",
+                        method="POST",
+                        headers=auth_hdrs,
+                        data=json.dumps({"name": "Guest", "role": "Guest", "pin": "7788", "auth_pin": "4321"}).encode(),
+                    )
+                ) as resp:
+                    self.assertEqual(resp.status, 201)
+                    u2_id = json.loads(resp.read().decode())["user"]["id"]
+
+                # DELETE without X-Auth-Pin -> 403
+                with self.assertRaises(urllib.error.HTTPError) as e_del:
+                    urllib.request.urlopen(urllib.request.Request(f"{base}/api/v1/users/{u2_id}", method="DELETE", headers=auth_hdrs))
+                self.assertEqual(e_del.exception.code, 403)
+
+                # DELETE with X-Auth-Pin -> 200
+                with urllib.request.urlopen(
+                    urllib.request.Request(
+                        f"{base}/api/v1/users/{u2_id}",
+                        method="DELETE",
+                        headers={**auth_hdrs, "X-Auth-Pin": "4321"},
+                    )
+                ) as resp:
+                    self.assertEqual(resp.status, 200)
+
+                # 4. Parallel burst on /ghome/oauth/authorize cannot bypass 5-attempt lockout
+                cid = ctx.ghome.ensure_config()["client_id"]
+                redir = "https://oauth-redirect.googleusercontent.com/r/burst-proj"
+                barrier = threading.Barrier(12)
+                statuses: list[int] = []
+                st_lock = threading.Lock()
+
+                def _burst(i: int) -> None:
+                    barrier.wait()
+                    form = urllib.parse.urlencode(
+                        {"client_id": cid, "redirect_uri": redir, "state": "b", "link_code": f"BAD-{i:04d}-CODE-0000"}
+                    ).encode()
+                    req = urllib.request.Request(
+                        f"{base}/ghome/oauth/authorize",
+                        method="POST",
+                        headers={"Content-Type": "application/x-www-form-urlencoded"},
+                        data=form,
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=10) as r:
+                            code = r.status
+                    except urllib.error.HTTPError as exc:
+                        code = exc.code
+                    with st_lock:
+                        statuses.append(code)
+
+                threads = [threading.Thread(target=_burst, args=(i,)) for i in range(12)]
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join(timeout=15)
+                # At most 4 can return 200 (the 5th triggers lockout -> 429; all remaining >= 7 return 429)
+                self.assertLessEqual(statuses.count(200), 4)
+                self.assertGreaterEqual(statuses.count(429), 8)
+            finally:
+                ctx.stop()
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == "__main__":

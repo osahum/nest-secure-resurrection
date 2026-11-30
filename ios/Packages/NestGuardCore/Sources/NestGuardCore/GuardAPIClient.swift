@@ -241,7 +241,8 @@ public final class GuardAPIClient: Sendable {
         name: String,
         role: String,
         pin: String,
-        schedule: UserSchedule = UserSchedule()
+        schedule: UserSchedule = UserSchedule(),
+        authPin: String? = nil
     ) async throws -> GuardUser {
         struct Req: Encodable {
             let name: String
@@ -249,13 +250,14 @@ public final class GuardAPIClient: Sendable {
             let pin: String
             let enabled: Bool
             let schedule: UserSchedule
+            let auth_pin: String?
         }
         struct Resp: Codable { let user: GuardUser }
         let req = try authedJSONRequest(
             config: config,
             path: "/api/v1/users",
             method: "POST",
-            body: Req(name: name, role: role, pin: pin, enabled: true, schedule: schedule)
+            body: Req(name: name, role: role, pin: pin, enabled: true, schedule: schedule, auth_pin: authPin)
         )
         return try await executeJSON(req, as: Resp.self).user
     }
@@ -267,7 +269,8 @@ public final class GuardAPIClient: Sendable {
         role: String? = nil,
         pin: String? = nil,
         enabled: Bool? = nil,
-        schedule: UserSchedule? = nil
+        schedule: UserSchedule? = nil,
+        authPin: String? = nil
     ) async throws -> GuardUser {
         struct Req: Encodable {
             let name: String?
@@ -275,19 +278,23 @@ public final class GuardAPIClient: Sendable {
             let pin: String?
             let enabled: Bool?
             let schedule: UserSchedule?
+            let auth_pin: String?
         }
         struct Resp: Codable { let user: GuardUser }
         let req = try authedJSONRequest(
             config: config,
             path: "/api/v1/users/\(userId)",
             method: "PUT",
-            body: Req(name: name, role: role, pin: pin, enabled: enabled, schedule: schedule)
+            body: Req(name: name, role: role, pin: pin, enabled: enabled, schedule: schedule, auth_pin: authPin)
         )
         return try await executeJSON(req, as: Resp.self).user
     }
 
-    public func deleteUser(config: ServerConfig, userId: String) async throws {
-        let req = try authedRequest(config: config, path: "/api/v1/users/\(userId)", method: "DELETE")
+    public func deleteUser(config: ServerConfig, userId: String, authPin: String? = nil) async throws {
+        var req = try authedRequest(config: config, path: "/api/v1/users/\(userId)", method: "DELETE")
+        if let authPin, !authPin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            req.setValue(authPin.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "X-Auth-Pin")
+        }
         _ = try await executeData(req)
     }
 

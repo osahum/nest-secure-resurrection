@@ -159,7 +159,7 @@ Because a remote VPS cannot reach your home LAN directly during the one-time enr
      python3 /opt/nest-guard-enrollment/enrollment.py \
        --database /var/lib/nest-guard-controller/owner-service-v2/accounts/accounts.sqlite \
        issue --node "$NSR_GUARD_NODE_ID" --fabric "$NSR_FABRIC_ID" \
-       --service 18b4300100000001 --account "$NSR_ACCOUNT_ID" --out /tmp/pairing-token.txt'
+       --service 18b4300100000001 --account "$NSR_ACCOUNT_ID" --token-file /tmp/pairing-token.txt'
    ```
 2. Copy `/var/lib/nest-guard-controller/service-identity-v2/service-config.weave` and `/tmp/pairing-token.txt` to your laptop/Mac near Nest Guard, then run:
    ```bash

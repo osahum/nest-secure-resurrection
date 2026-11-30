@@ -747,7 +747,7 @@ def normalize_detect_entry(raw: dict[str, Any]) -> dict[str, Any]:
             chime_sound = 1
     chime_mode = DETECT_WIRE_TO_CHIME[chime_sound]
 
-    return {
+    out_det: dict[str, Any] = {
         "node_id": node_id,
         "placement": placement,
         "major_fixture_type": major,
@@ -764,6 +764,15 @@ def normalize_detect_entry(raw: dict[str, Any]) -> dict[str, Any]:
         "home_enabled": bool(raw.get("home_enabled", True)),
         "away_enabled": bool(raw.get("away_enabled", True)),
     }
+    mct_raw = raw.get("motion_custom_threshold")
+    if mct_raw is not None:
+        try:
+            mct_val = int(mct_raw)
+        except (TypeError, ValueError):
+            mct_val = 0
+        if 1 <= mct_val <= 1000:
+            out_det["motion_custom_threshold"] = mct_val
+    return out_det
 
 
 def _normalize_detects_from_settings(settings_data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2579,6 +2588,12 @@ class GuardApiContext:
         self._status_cache_sig: Any = None
         self._status_cache_data: dict[str, Any] | None = None
         self._status_cache_mono: float = 0.0
+        self._pin_rate_lock = threading.Lock()
+        self._pin_fail_times: list[float] = []
+        self._pin_lockout_until: float = 0.0
+        self._pin_max_fails: int = 5
+        self._pin_window_sec: float = 900.0
+        self._pin_lockout_sec: float = 900.0
         self.ghome = wyse_ghome.GoogleHomeBridge(
             self,
             sys.modules[__name__],
@@ -2598,6 +2613,106 @@ class GuardApiContext:
 
     def notify_homegraph_sync(self) -> bool:
         return self.ghome.notify_sync()
+
+    def _acquire_pin_attempt(self) -> tuple[bool, int, float]:
+        """Atomically check lockout and reserve a PIN attempt slot before verifying."""
+        now = time.monotonic()
+        cutoff = now - self._pin_window_sec
+        with self._pin_rate_lock:
+            if self._pin_lockout_until > now:
+                return True, max(1, int(self._pin_lockout_until - now)), now
+            self._pin_fail_times = [t for t in self._pin_fail_times if t >= cutoff]
+            if len(self._pin_fail_times) >= self._pin_max_fails:
+                self._pin_lockout_until = now + self._pin_lockout_sec
+                return True, max(1, int(self._pin_lockout_until - now)), now
+            self._pin_fail_times.append(now)
+            return False, 0, now
+
+    def _finalize_pin_failure(self) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - self._pin_window_sec
+        with self._pin_rate_lock:
+            self._pin_fail_times = [t for t in self._pin_fail_times if t >= cutoff]
+            if len(self._pin_fail_times) >= self._pin_max_fails:
+                self._pin_lockout_until = now + self._pin_lockout_sec
+                return True, max(1, int(self._pin_lockout_until - now))
+            return False, 0
+
+    def _release_pin_attempt_on_success(self, attempt_ts: float) -> None:
+        with self._pin_rate_lock:
+            try:
+                self._pin_fail_times.remove(attempt_ts)
+            except ValueError:
+                pass
+            self._pin_fail_times.clear()
+            self._pin_lockout_until = 0.0
+
+    def verify_master_pin(self, supplied_pin: str, users: list[dict[str, Any]]) -> tuple[bool, HTTPStatus, dict[str, Any]]:
+        """Verify the current Master Passcode before allowing user/PIN mutations.
+
+        When no users exist yet (initial bootstrap), returns authorized=True.
+        Uses atomic pre-verification rate limiting so a stolen Bearer token cannot
+        mutate PINs or brute-force the Master Passcode.
+        """
+        if not users:
+            return True, HTTPStatus.OK, {}
+        pin = str(supplied_pin or "").strip()
+        if not pin:
+            return (
+                False,
+                HTTPStatus.FORBIDDEN,
+                {
+                    "ok": False,
+                    "outcome": "MASTER_PIN_REQUIRED",
+                    "error": "Current Master Passcode is required to modify passcodes",
+                },
+            )
+        locked, retry_after, attempt_ts = self._acquire_pin_attempt()
+        if locked:
+            return (
+                False,
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {
+                    "ok": False,
+                    "outcome": "PIN_LOCKED_OUT",
+                    "retry_after": retry_after,
+                    "error": f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                },
+            )
+        # Master Passcode belongs to owner (dict_key == 1 or role == owner), falling back to first active user.
+        masters = [
+            u
+            for u in users
+            if u.get("user_enabled", True)
+            and (int(u.get("dict_key", 0)) == 1 or str(u.get("role", "")).strip().lower() == "owner")
+        ]
+        if not masters:
+            masters = [u for u in users if u.get("user_enabled", True)] or users[:1]
+        matched = any(hmac.compare_digest(pin, str(u.get("pin", ""))) for u in masters)
+        if matched:
+            self._release_pin_attempt_on_success(attempt_ts)
+            return True, HTTPStatus.OK, {}
+        now_locked, retry_after = self._finalize_pin_failure()
+        if now_locked:
+            return (
+                False,
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {
+                    "ok": False,
+                    "outcome": "PIN_LOCKED_OUT",
+                    "retry_after": retry_after,
+                    "error": f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                },
+            )
+        return (
+            False,
+            HTTPStatus.FORBIDDEN,
+            {
+                "ok": False,
+                "outcome": "INVALID_MASTER_PIN",
+                "error": "Incorrect Master Passcode",
+            },
+        )
 
     def stop(self) -> None:
         self._stop_event.set()
@@ -2890,8 +3005,14 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/history":
                 qs = parse_qs(parsed.query)
-                limit = int((qs.get("limit") or ["150"])[0])
-                days = int((qs.get("days") or ["0"])[0])
+                try:
+                    limit = int((qs.get("limit") or ["150"])[0])
+                    days = int((qs.get("days") or ["0"])[0])
+                except (TypeError, ValueError):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "limit and days must be valid integers"})
+                    return
+                limit = max(1, min(limit, 1000))
+                days = max(0, min(days, 365))
                 device_id = (qs.get("device_id") or [None])[0]
                 category = (qs.get("category") or [None])[0]
                 try:
@@ -3055,6 +3176,27 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/v1/ghome/link-code":
+                if not ctx.ghome.enabled:
+                    self._send_json(
+                        HTTPStatus.NOT_FOUND,
+                        {"error": "Google Home bridge is disabled. Set NSR_GHOME_ENABLED=1 to enable."},
+                    )
+                    return
+                try:
+                    body_lc = self._read_json_body()
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                try:
+                    ttl_sec = int(body_lc.get("ttl_sec") or 300)
+                except (TypeError, ValueError):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "ttl_sec must be an integer"})
+                    return
+                res = ctx.ghome.issue_link_code(ttl_sec=ttl_sec)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/v1/ghome/sync":
                 try:
                     length = int(self.headers.get("Content-Length") or "0")
@@ -3116,10 +3258,15 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "User name is required"})
                     return
                 role = str(body.get("role") or "Family").strip()[:16]
+                auth_pin = str(body.get("auth_pin") or self.headers.get("X-Auth-Pin") or "").strip()
                 with ctx._settings_lock:
                     raw = load_settings_raw(ctx.settings_file)
                     tz_off = resolve_utc_offset_minutes(raw)
                     users = _normalize_users_from_settings(raw)
+                    ok_pin, pin_code, pin_err = ctx.verify_master_pin(auth_pin, users)
+                    if not ok_pin:
+                        self._send_json(pin_code, pin_err)
+                        return
                     used_keys = {u["dict_key"] for u in users}
                     next_key = 1
                     while next_key in used_keys:
@@ -3315,13 +3462,38 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 if not pin:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "PIN is required to disarm"})
                     return
+                locked, retry_after, attempt_ts = ctx._acquire_pin_attempt()
+                if locked:
+                    self._send_json(
+                        HTTPStatus.TOO_MANY_REQUESTS,
+                        {
+                            "ok": False,
+                            "outcome": "PIN_LOCKED_OUT",
+                            "retry_after": retry_after,
+                            "error": f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                        },
+                    )
+                    return
                 raw = load_settings_raw(ctx.settings_file)
                 tz_off = resolve_utc_offset_minutes(raw)
                 users = _normalize_users_from_settings(raw)
                 pin_match = next((u for u in users if hmac.compare_digest(pin, u["pin"])), None)
                 if pin_match is None:
+                    now_locked, retry_after = ctx._finalize_pin_failure()
+                    if now_locked:
+                        self._send_json(
+                            HTTPStatus.TOO_MANY_REQUESTS,
+                            {
+                                "ok": False,
+                                "outcome": "PIN_LOCKED_OUT",
+                                "retry_after": retry_after,
+                                "error": f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                            },
+                        )
+                        return
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "outcome": "INVALID_PIN", "error": "Incorrect passcode"})
                     return
+                ctx._release_pin_attempt_on_success(attempt_ts)
                 if not pin_match.get("user_enabled", True):
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "outcome": "PASSCODE_DISABLED", "error": "Passcode is paused"})
                     return
@@ -3384,10 +3556,35 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                                 {"ok": False, "outcome": "PIN_REQUIRED", "error": "Passcode required to end panic alarm"},
                             )
                             return
+                        locked, retry_after, attempt_ts = ctx._acquire_pin_attempt()
+                        if locked:
+                            self._send_json(
+                                HTTPStatus.TOO_MANY_REQUESTS,
+                                {
+                                    "ok": False,
+                                    "outcome": "PIN_LOCKED_OUT",
+                                    "retry_after": retry_after,
+                                    "error": f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                                },
+                            )
+                            return
                         pin_match = next((u for u in users if hmac.compare_digest(pin, u["pin"])), None)
                         if pin_match is None:
+                            now_locked, retry_after = ctx._finalize_pin_failure()
+                            if now_locked:
+                                self._send_json(
+                                    HTTPStatus.TOO_MANY_REQUESTS,
+                                    {
+                                        "ok": False,
+                                        "outcome": "PIN_LOCKED_OUT",
+                                        "retry_after": retry_after,
+                                        "error": f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                                    },
+                                )
+                                return
                             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "outcome": "INVALID_PIN", "error": "Incorrect passcode"})
                             return
+                        ctx._release_pin_attempt_on_success(attempt_ts)
                         if not pin_match.get("user_enabled", True) or not is_schedule_active(pin_match.get("schedule"), tz_off):
                             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "outcome": "PASSCODE_DISABLED", "error": "Passcode is inactive"})
                             return
@@ -3620,10 +3817,15 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
 
             if path.startswith("/api/v1/users/"):
                 uid = path.rsplit("/", 1)[-1]
+                auth_pin = str(body.get("auth_pin") or self.headers.get("X-Auth-Pin") or "").strip()
                 with ctx._settings_lock:
                     raw = load_settings_raw(ctx.settings_file)
                     tz_off = resolve_utc_offset_minutes(raw)
                     users = _normalize_users_from_settings(raw)
+                    ok_pin, pin_code, pin_err = ctx.verify_master_pin(auth_pin, users)
+                    if not ok_pin:
+                        self._send_json(pin_code, pin_err)
+                        return
                     target = next((u for u in users if u["id"] == uid), None)
                     if target is None:
                         self._send_json(HTTPStatus.NOT_FOUND, {"error": "User not found"})
@@ -3724,8 +3926,13 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
             path = urlparse(self.path).path
             if path.startswith("/api/v1/users/"):
                 uid = path.rsplit("/", 1)[-1]
+                auth_pin = str(self.headers.get("X-Auth-Pin") or "").strip()
                 with ctx._settings_lock:
                     users = _normalize_users_from_settings(load_settings_raw(ctx.settings_file))
+                    ok_pin, pin_code, pin_err = ctx.verify_master_pin(auth_pin, users)
+                    if not ok_pin:
+                        self._send_json(pin_code, pin_err)
+                        return
                     if len(users) <= 1:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Cannot delete the last passcode user"})
                         return

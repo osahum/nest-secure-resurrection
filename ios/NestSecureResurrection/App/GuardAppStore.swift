@@ -592,12 +592,12 @@ final class GuardAppStore {
 
     // MARK: - Users & NFC Tags
 
-    func createUser(name: String, role: String, pin: String, schedule: UserSchedule) async -> Bool {
+    func createUser(name: String, role: String, pin: String, schedule: UserSchedule, authPin: String? = nil) async -> Bool {
         guard config.isConfigured else { return false }
         usersBusy = true
         defer { usersBusy = false }
         do {
-            _ = try await api.createUser(config: config, name: name, role: role, pin: pin, schedule: schedule)
+            _ = try await api.createUser(config: config, name: name, role: role, pin: pin, schedule: schedule, authPin: authPin)
             await refreshPeopleAndTags()
             Haptics.success()
             return true
@@ -614,13 +614,14 @@ final class GuardAppStore {
         role: String? = nil,
         pin: String? = nil,
         enabled: Bool? = nil,
-        schedule: UserSchedule? = nil
+        schedule: UserSchedule? = nil,
+        authPin: String? = nil
     ) async -> Bool {
         guard config.isConfigured else { return false }
         usersBusy = true
         defer { usersBusy = false }
         do {
-            _ = try await api.updateUser(config: config, userId: userId, name: name, role: role, pin: pin, enabled: enabled, schedule: schedule)
+            _ = try await api.updateUser(config: config, userId: userId, name: name, role: role, pin: pin, enabled: enabled, schedule: schedule, authPin: authPin)
             await refreshPeopleAndTags()
             Haptics.success()
             return true
@@ -631,16 +632,19 @@ final class GuardAppStore {
         }
     }
 
-    func deleteUser(_ userId: String) async {
-        guard config.isConfigured else { return }
+    func deleteUser(_ userId: String, authPin: String? = nil) async -> Bool {
+        guard config.isConfigured else { return false }
         usersBusy = true
         defer { usersBusy = false }
         do {
-            try await api.deleteUser(config: config, userId: userId)
+            try await api.deleteUser(config: config, userId: userId, authPin: authPin)
             await refreshPeopleAndTags()
             Haptics.success()
+            return true
         } catch {
             bannerMessage = error.localizedDescription
+            Haptics.error()
+            return false
         }
     }
 

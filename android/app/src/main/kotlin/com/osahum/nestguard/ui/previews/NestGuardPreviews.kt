@@ -306,9 +306,9 @@ fun PasscodesPreview() {
                 ),
                 busy = false,
                 errorMessage = null,
-                onCreateUser = { _, _, _, _ -> },
-                onUpdateUser = { _, _, _, _, _, _ -> },
-                onDeleteUser = {},
+                onCreateUser = { _, _, _, _, _ -> },
+                onUpdateUser = { _, _, _, _, _, _, _ -> },
+                onDeleteUser = { _, _ -> },
             )
         }
     }
@@ -877,9 +877,9 @@ fun PasscodesDarkPreview() {
                 tags = listOf(sampleTag),
                 busy = false,
                 errorMessage = null,
-                onCreateUser = { _, _, _, _ -> },
-                onUpdateUser = { _, _, _, _, _, _ -> },
-                onDeleteUser = {},
+                onCreateUser = { _, _, _, _, _ -> },
+                onUpdateUser = { _, _, _, _, _, _, _ -> },
+                onDeleteUser = { _, _ -> },
             )
         }
     }

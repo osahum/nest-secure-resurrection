@@ -36,7 +36,7 @@ def main():
     for field in ("node", "fabric", "service"):
         issue.add_argument("--" + field, type=identifier, required=True)
     issue.add_argument("--account", required=True)
-    issue.add_argument("--token-file", required=True, type=Path)
+    issue.add_argument("--token-file", "--out", dest="token_file", required=True, type=Path)
     args = parser.parse_args()
     os.umask(0o077)
     mode = {"init": "rwc", "status": "ro", "issue": "rw"}[args.command]

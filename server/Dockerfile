@@ -60,7 +60,7 @@ FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libstdc++6 libsqlite3-0 iproute2 python3 \
+    libstdc++6 libsqlite3-0 iproute2 python3 openssl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /build/owner-service/owner-service-v2 /usr/local/bin/owner-service-v2

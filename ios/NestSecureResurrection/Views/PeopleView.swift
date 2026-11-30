@@ -143,12 +143,16 @@ private struct UserEditorSheet: View {
     @State private var name = ""
     @State private var role = "resident"
     @State private var pin = ""
+    @State private var masterPin = ""
     @State private var enabled = true
     @State private var scheduleMode = "always"
     @State private var selectedDays: Set<Int> = [1, 2, 3, 4, 5, 6, 7]
     @State private var startDateTime = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: Date()) ?? Date()
     @State private var endDateTime = Calendar.current.date(bySettingHour: 17, minute: 0, second: 0, of: Date()) ?? Date()
     @State private var showDeleteConfirm = false
+    @State private var deleteMasterPin = ""
+
+    private var requiresMasterPin: Bool { !store.users.isEmpty }
 
     private let roles = ["owner", "resident", "guest"]
     private let dayChoices: [(Int, String)] = [(1, "M"), (2, "T"), (3, "W"), (4, "T"), (5, "F"), (6, "S"), (7, "S")]
@@ -203,9 +207,21 @@ private struct UserEditorSheet: View {
                     }
                 }
 
+                if requiresMasterPin {
+                    Section {
+                        SecureField("Current Master Passcode", text: $masterPin)
+                            .keyboardType(.numberPad)
+                    } header: {
+                        Text("Authorization")
+                    } footer: {
+                        Text("Enter your current Master Passcode to confirm passcode changes.")
+                    }
+                }
+
                 if let existing, existing.role != "owner" {
                     Section {
                         Button("Delete Person", role: .destructive) {
+                            deleteMasterPin = masterPin
                             showDeleteConfirm = true
                         }
                     }
@@ -235,14 +251,20 @@ private struct UserEditorSheet: View {
                 endDateTime = dateForMinutes(existing.schedule.endMin)
             }
             .alert("Delete \(existing?.name ?? "person")?", isPresented: $showDeleteConfirm) {
+                SecureField("Current Master Passcode", text: $deleteMasterPin)
+                    .keyboardType(.numberPad)
                 Button("Delete", role: .destructive) {
                     guard let id = existing?.id else { return }
+                    let auth = deleteMasterPin.filter(\.isNumber)
                     Task {
-                        await store.deleteUser(id)
-                        dismiss()
+                        if await store.deleteUser(id, authPin: auth) {
+                            dismiss()
+                        }
                     }
                 }
                 Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Enter your current Master Passcode to remove this person.")
             }
         }
     }
@@ -251,10 +273,12 @@ private struct UserEditorSheet: View {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else { return false }
         let cleanPin = pin.filter(\.isNumber)
-        if existing == nil {
-            return (4...8).contains(cleanPin.count)
+        let pinOK = existing == nil ? (4...8).contains(cleanPin.count) : (cleanPin.isEmpty || (4...8).contains(cleanPin.count))
+        guard pinOK else { return false }
+        if requiresMasterPin {
+            return (4...8).contains(masterPin.filter(\.isNumber).count)
         }
-        return cleanPin.isEmpty || (4...8).contains(cleanPin.count)
+        return true
     }
 
     private func minutesForDate(_ date: Date) -> Int {
@@ -274,6 +298,7 @@ private struct UserEditorSheet: View {
             endMin: minutesForDate(endDateTime)
         )
         let cleanPin = pin.filter(\.isNumber)
+        let cleanAuth = masterPin.filter(\.isNumber)
         let ok: Bool
         if let existing {
             ok = await store.updateUser(
@@ -282,14 +307,16 @@ private struct UserEditorSheet: View {
                 role: role,
                 pin: cleanPin.isEmpty ? nil : cleanPin,
                 enabled: enabled,
-                schedule: sched
+                schedule: sched,
+                authPin: cleanAuth.isEmpty ? nil : cleanAuth
             )
         } else {
             ok = await store.createUser(
                 name: name.trimmingCharacters(in: .whitespacesAndNewlines),
                 role: role,
                 pin: cleanPin,
-                schedule: sched
+                schedule: sched,
+                authPin: cleanAuth.isEmpty ? nil : cleanAuth
             )
         }
         if ok { dismiss() }

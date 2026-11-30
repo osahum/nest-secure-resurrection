@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import html
 from http import HTTPStatus
@@ -265,12 +266,13 @@ def render_authorize_html(
       color: var(--muted);
       margin-bottom: 8px;
     }}
-    input[type="password"] {{
+    input[type="password"], input[type="text"] {{
       width: 100%;
       padding: 14px 16px;
-      font-size: 20px;
-      letter-spacing: 0.25em;
+      font-size: 18px;
+      letter-spacing: 0.14em;
       text-align: center;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       border: 1.5px solid var(--border);
       border-radius: 14px;
       background: var(--input-bg);
@@ -278,7 +280,7 @@ def render_authorize_html(
       outline: none;
       margin-bottom: 18px;
     }}
-    input[type="password"]:focus {{
+    input[type="password"]:focus, input[type="text"]:focus {{
       border-color: var(--accent);
     }}
     button {{
@@ -313,17 +315,17 @@ def render_authorize_html(
   <main class="card">
     <div class="badge" aria-hidden="true">&#x1F6E1;</div>
     <h1>Link Nest Guard to Google Home</h1>
-    <p class="subtitle">Enter an active Nest Guard passcode to authorize Google Home access to your security system and sensors.</p>
+    <p class="subtitle">Enter a one-time link code generated from your server (<code>POST /api/v1/ghome/link-code</code>) to authorize Google Home access.</p>
     {err_block}
     <form method="POST" action="{esc_action}">
       <input type="hidden" name="client_id" value="{esc_client}">
       <input type="hidden" name="redirect_uri" value="{esc_redirect}">
       <input type="hidden" name="state" value="{esc_state}">
-      <label for="pin">Nest Guard Passcode</label>
-      <input id="pin" name="pin" type="password" inputmode="numeric" pattern="[0-9]*" autocomplete="one-time-code" placeholder="••••" required autofocus>
+      <label for="link_code">One-Time Link Code</label>
+      <input id="link_code" name="link_code" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" required autofocus>
       <button type="submit">Authorize</button>
     </form>
-    <p class="footnote">Control Nest Guard and sensors with Google Home and Assistant.</p>
+    <p class="footnote">One-time link codes expire after 5 minutes and cannot be reused.</p>
   </main>
 </body>
 </html>
@@ -671,8 +673,10 @@ class GoogleHomeBridge:
         self._pin_fail_delay_sec: float = OAUTH_PIN_FAIL_DELAY_SEC
         self._last_reported_sig: str | None = None
         self._last_topology_sig: str | None = None
-        # In-memory short-lived single-use authorization codes
+        # In-memory short-lived single-use authorization codes & OAuth link codes
         self._auth_codes: dict[str, dict[str, Any]] = {}
+        self._link_codes: dict[str, float] = {}
+        self.allow_pin_link: bool = os.environ.get("NSR_GHOME_ALLOW_PIN_LINK", "").strip().lower() in ("1", "true", "yes", "on")
         self.enabled = self._resolve_enabled(enabled)
         if self.enabled:
             self.ensure_config()
@@ -973,25 +977,95 @@ class GoogleHomeBridge:
             return str(addr[0])
         return "unknown"
 
-    def _check_oauth_pin_lockout(self, ip_key: str) -> tuple[bool, int]:
+    def issue_link_code(self, ttl_sec: int = 300) -> dict[str, Any]:
+        """Generate a high-entropy, single-use, short-lived link code for Google Home OAuth."""
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 32 unambiguous chars -> 16 chars = 80 bits entropy
+        raw_chars = "".join(secrets.choice(alphabet) for _ in range(16))
+        formatted = "-".join(raw_chars[i : i + 4] for i in range(0, 16, 4))
+        digest = hashlib.sha256(raw_chars.encode("ascii")).hexdigest()
+        ttl = max(30, min(int(ttl_sec), 900))
+        now = time.time()
+        expires_at = now + ttl
+        with self._lock:
+            self._link_codes = {k: exp for k, exp in self._link_codes.items() if exp > now}
+            # Keep at most 10 active link codes in memory
+            if len(self._link_codes) >= 10:
+                oldest = min(self._link_codes, key=lambda k: self._link_codes[k])
+                self._link_codes.pop(oldest, None)
+            self._link_codes[digest] = expires_at
+        return {
+            "ok": True,
+            "link_code": formatted,
+            "expires_in_sec": ttl,
+            "single_use": True,
+        }
+
+    def _consume_link_code(self, submitted: str) -> bool:
+        cleaned = re.sub(r"[\s-]+", "", str(submitted or "")).upper()
+        if len(cleaned) < 12:
+            return False
+        candidate_digest = hashlib.sha256(cleaned.encode("ascii", errors="ignore")).hexdigest()
+        now = time.time()
+        with self._lock:
+            self._link_codes = {k: exp for k, exp in self._link_codes.items() if exp > now}
+            matched_key: str | None = None
+            for k in list(self._link_codes.keys()):
+                if hmac.compare_digest(candidate_digest, k):
+                    matched_key = k
+            if matched_key is not None:
+                self._link_codes.pop(matched_key, None)
+                return True
+        return False
+
+    def _acquire_oauth_attempt(self, ip_key: str) -> tuple[bool, int, float, bool]:
+        """Atomically check lockout AND reserve an attempt slot before credential verification.
+
+        Closes parallel-burst races: even if N threads enter simultaneously, strictly at most
+        OAUTH_PIN_MAX_FAILS_IP (per IP) / OAUTH_PIN_MAX_FAILS_GLOBAL (global) attempts can
+        ever proceed to verification within the sliding window.
+
+        Returns (already_locked, retry_after, attempt_ts, reached_lockout_on_failure).
+        """
         now = time.monotonic()
+        cutoff = now - OAUTH_PIN_WINDOW_SEC
         with self._auth_rate_lock:
             until = max(
                 self._oauth_global_lockout_until,
                 self._oauth_ip_lockout_until.get(ip_key, 0.0),
             )
             if until > now:
-                return True, max(1, int(until - now))
-            return False, 0
+                return True, max(1, int(until - now)), now, True
 
-    def _record_oauth_pin_failure(self, ip_key: str) -> tuple[bool, int]:
+            self._oauth_global_fails = [t for t in self._oauth_global_fails if t >= cutoff]
+            ip_list = [t for t in self._oauth_ip_fails.get(ip_key, []) if t >= cutoff]
+
+            if len(ip_list) >= OAUTH_PIN_MAX_FAILS_IP or len(self._oauth_global_fails) >= OAUTH_PIN_MAX_FAILS_GLOBAL:
+                if len(ip_list) >= OAUTH_PIN_MAX_FAILS_IP:
+                    self._oauth_ip_lockout_until[ip_key] = now + OAUTH_PIN_LOCKOUT_SEC
+                if len(self._oauth_global_fails) >= OAUTH_PIN_MAX_FAILS_GLOBAL:
+                    self._oauth_global_lockout_until = now + OAUTH_PIN_LOCKOUT_SEC
+                until = max(
+                    self._oauth_global_lockout_until,
+                    self._oauth_ip_lockout_until.get(ip_key, 0.0),
+                )
+                return True, max(1, int(until - now)), now, True
+
+            # Reserve slot BEFORE verifying credential
+            self._oauth_global_fails.append(now)
+            ip_list.append(now)
+            self._oauth_ip_fails[ip_key] = ip_list
+            hit_limit = (
+                len(ip_list) >= OAUTH_PIN_MAX_FAILS_IP
+                or len(self._oauth_global_fails) >= OAUTH_PIN_MAX_FAILS_GLOBAL
+            )
+            return False, 0, now, hit_limit
+
+    def _finalize_oauth_failure(self, ip_key: str) -> tuple[bool, int]:
         now = time.monotonic()
         cutoff = now - OAUTH_PIN_WINDOW_SEC
         with self._auth_rate_lock:
             self._oauth_global_fails = [t for t in self._oauth_global_fails if t >= cutoff]
-            self._oauth_global_fails.append(now)
             ip_list = [t for t in self._oauth_ip_fails.get(ip_key, []) if t >= cutoff]
-            ip_list.append(now)
             self._oauth_ip_fails[ip_key] = ip_list
             locked = False
             if len(ip_list) >= OAUTH_PIN_MAX_FAILS_IP:
@@ -1008,8 +1082,12 @@ class GoogleHomeBridge:
                 return True, max(1, int(until - now))
             return False, 0
 
-    def _clear_oauth_pin_failures(self, ip_key: str) -> None:
+    def _release_oauth_attempt_on_success(self, ip_key: str, attempt_ts: float) -> None:
         with self._auth_rate_lock:
+            try:
+                self._oauth_global_fails.remove(attempt_ts)
+            except ValueError:
+                pass
             self._oauth_ip_fails.pop(ip_key, None)
             self._oauth_ip_lockout_until.pop(ip_key, None)
 
@@ -1119,7 +1197,7 @@ class GoogleHomeBridge:
         client_id = (form.get("client_id") or [""])[0].strip()
         redirect_uri = (form.get("redirect_uri") or [""])[0].strip()
         state = (form.get("state") or [""])[0]
-        pin = (form.get("pin") or form.get("passcode") or [""])[0]
+        submitted_code = (form.get("link_code") or form.get("pin") or form.get("passcode") or [""])[0]
 
         cfg = self.ensure_config()
         if not client_id or not hmac.compare_digest(client_id, cfg["client_id"]):
@@ -1138,11 +1216,11 @@ class GoogleHomeBridge:
             return
 
         ip_key = self._client_ip_key(handler)
-        locked, retry_after = self._check_oauth_pin_lockout(ip_key)
+        locked, retry_after, attempt_ts, _ = self._acquire_oauth_attempt(ip_key)
         if locked:
             body_html = _render_error_html(
                 "Too Many Attempts",
-                f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                f"Too many failed authorization attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
             )
             raw_html = body_html.encode("utf-8")
             handler.send_response(HTTPStatus.TOO_MANY_REQUESTS)
@@ -1154,15 +1232,20 @@ class GoogleHomeBridge:
             handler.wfile.write(raw_html)
             return
 
-        matched_user, err_msg = self._verify_user_pin(pin)
-        if matched_user is None:
-            now_locked, retry_after = self._record_oauth_pin_failure(ip_key)
+        authorized = self._consume_link_code(submitted_code)
+        err_msg: str | None = None
+        if not authorized and self.allow_pin_link:
+            matched_user, err_msg = self._verify_user_pin(submitted_code)
+            authorized = matched_user is not None
+
+        if not authorized:
+            now_locked, retry_after = self._finalize_oauth_failure(ip_key)
             if self._pin_fail_delay_sec > 0:
                 time.sleep(self._pin_fail_delay_sec)
             if now_locked:
                 body_html = _render_error_html(
                     "Too Many Attempts",
-                    f"Too many incorrect passcode attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
+                    f"Too many failed authorization attempts. Try again in {max(1, (retry_after + 59) // 60)} minute(s).",
                 )
                 raw_html = body_html.encode("utf-8")
                 handler.send_response(HTTPStatus.TOO_MANY_REQUESTS)
@@ -1178,12 +1261,12 @@ class GoogleHomeBridge:
                 redirect_uri=redirect_uri,
                 state=state,
                 form_action=self._form_action_for(handler),
-                error_message=err_msg or "Incorrect passcode. Please try again.",
+                error_message=err_msg or "Invalid or expired one-time link code. Generate a new code via POST /api/v1/ghome/link-code.",
             )
             self._send_html(handler, HTTPStatus.OK, page)
             return
 
-        self._clear_oauth_pin_failures(ip_key)
+        self._release_oauth_attempt_on_success(ip_key, attempt_ts)
         code = self._create_auth_code(client_id, redirect_uri, cfg["agent_user_id"])
         location = _build_redirect_location(redirect_uri, code, state)
         self._send_redirect(handler, location)

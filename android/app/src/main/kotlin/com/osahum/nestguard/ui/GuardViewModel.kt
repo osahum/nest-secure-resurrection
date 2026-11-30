@@ -868,13 +868,13 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createUser(name: String, role: String, pin: String, schedule: UserSchedule) {
+    fun createUser(name: String, role: String, pin: String, schedule: UserSchedule, authPin: String? = null) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) return
         viewModelScope.launch {
             _uiState.update { it.copy(usersBusy = true, usersError = null) }
             try {
-                api.createUser(cfg, name, role, pin, schedule)
+                api.createUser(cfg, name, role, pin, schedule, authPin = authPin)
                 val updated = api.fetchUsers(cfg)
                 _uiState.update { it.copy(users = updated) }
             } catch (e: Exception) {
@@ -892,13 +892,14 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         pin: String?,
         enabled: Boolean,
         schedule: UserSchedule?,
+        authPin: String? = null,
     ) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) return
         viewModelScope.launch {
             _uiState.update { it.copy(usersBusy = true, usersError = null) }
             try {
-                api.updateUser(cfg, id, name = name, role = role, pin = pin, enabled = enabled, schedule = schedule)
+                api.updateUser(cfg, id, name = name, role = role, pin = pin, enabled = enabled, schedule = schedule, authPin = authPin)
                 val updated = api.fetchUsers(cfg)
                 val tags = runCatching { api.fetchNfcTags(cfg) }.getOrElse { _uiState.value.nfcTags }
                 _uiState.update { it.copy(users = updated, nfcTags = tags) }
@@ -910,13 +911,13 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteUser(id: String) {
+    fun deleteUser(id: String, authPin: String? = null) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured) return
         viewModelScope.launch {
             _uiState.update { it.copy(usersBusy = true, usersError = null) }
             try {
-                api.deleteUser(cfg, id)
+                api.deleteUser(cfg, id, authPin = authPin)
                 val updated = api.fetchUsers(cfg)
                 val tags = runCatching { api.fetchNfcTags(cfg) }.getOrElse { _uiState.value.nfcTags }
                 _uiState.update { it.copy(users = updated, nfcTags = tags) }

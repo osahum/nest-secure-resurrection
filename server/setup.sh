@@ -154,11 +154,11 @@ if [[ "${NSR_DEPLOY_MODE:-lan}" == "vps" ]]; then
   echo "   1. Open firewall ports 11095, 11096, 11097 (TCP & UDP) + 443 (TCP for HTTPS reverse proxy)."
   echo "   2. Issue a one-time pairing token on this VPS:"
   echo "      sudo python3 ${INSTALL_DIR}/enrollment.py --database ${DATA_DIR}/owner-service-v2/accounts/accounts.sqlite issue \\"
-  echo "        --node ${NSR_GUARD_NODE_ID} --fabric ${NSR_FABRIC_ID} --service 18b4300100000001 --account ${NSR_ACCOUNT_ID} --out /tmp/pairing-token.txt"
+  echo "        --node ${NSR_GUARD_NODE_ID} --fabric ${NSR_FABRIC_ID} --service 18b4300100000001 --account ${NSR_ACCOUNT_ID} --token-file /tmp/pairing-token.txt"
   echo "   3. Copy /var/lib/nest-guard-controller/service-identity-v2/service-config.weave and /tmp/pairing-token.txt"
   echo "      to a laptop/Mac near your Nest Guard, then run:"
   echo "      python3 server/enrollment/guard_ble_provision.py --register-service --service-config service-config.weave --pairing-token /tmp/pairing-token.txt --account-id ${NSR_ACCOUNT_ID}"
-  echo "   4. Put Caddy/Nginx HTTPS in front of 127.0.0.1:${NSR_API_PORT} and connect the Android app."
+  echo "   4. Put Caddy/Nginx HTTPS in front of 127.0.0.1:${NSR_API_PORT} and connect the Android or iOS app."
 else
   echo " Next steps (Home LAN Server mode):"
   echo "   1. Enroll your Nest Guard (prompts for 6-char Entry Key):"

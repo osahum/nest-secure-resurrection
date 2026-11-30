@@ -10,7 +10,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git build-essential autoconf automake libtool pkg-config \
     libsqlite3-dev libssl-dev python3 python3-dev \
-    perl curl wget ca-certificates patch \
+    perl libtext-template-perl curl wget ca-certificates patch \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build

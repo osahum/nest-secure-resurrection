@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var homeNameDraft = "Home"
     @State private var revealToken = false
     @State private var showQRScanner = false
+    @State private var showGuardWifiSetup = false
     @State private var showAddContact = false
     @State private var newContactName = ""
     @State private var newContactPhone = ""
@@ -121,6 +122,14 @@ struct SettingsView: View {
                     Text("Scan the QR code from setup.sh or your server's /setup web portal. Your token is encrypted in the iOS Keychain.")
                 }
 
+                Section("First-Time Guard Setup") {
+                    Button {
+                        showGuardWifiSetup = true
+                    } label: {
+                        Label("Put Guard on Wi-Fi (Bluetooth)", systemImage: "dot.radiowaves.left.and.right")
+                    }
+                }
+
                 Section("Apple Home Integration") {
                     NavigationLink {
                         HomeKitSetupView(store: store)
@@ -204,7 +213,7 @@ struct SettingsView: View {
                 }
 
                 Section("About") {
-                    LabeledContent("App Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.2")
+                    LabeledContent("App Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0")
                     LabeledContent("Live Stream", value: store.sseConnected ? "Connected" : "Disconnected")
                 }
             }
@@ -229,6 +238,9 @@ struct SettingsView: View {
                     next.homeName = payload.homeName
                     store.saveConfig(next, reconnect: true)
                 }
+            }
+            .sheet(isPresented: $showGuardWifiSetup) {
+                GuardWifiSetupView(store: store)
             }
             .alert("Add Emergency Contact", isPresented: $showAddContact) {
                 TextField("Name", text: $newContactName)

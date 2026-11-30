@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.osahum.nestguard.BuildConfig
 import com.osahum.nestguard.data.ServerConfig
 import com.osahum.nestguard.model.AlarmState
 import com.osahum.nestguard.model.ArmMode
@@ -111,6 +113,7 @@ fun SettingsScreen(
     onOpenDetectDevice: (String) -> Unit = {},
     onOpenAddDetect: () -> Unit = {},
     onOpenAddTag: () -> Unit = {},
+    onOpenGuardWifiSetup: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -383,6 +386,13 @@ fun SettingsScreen(
                 )
                 NestInsetDivider(startInset = 16.dp)
                 NestListRow(
+                    title = "Put factory-reset Guard on Wi-Fi (Bluetooth)",
+                    subtitle = "Set up Wi-Fi & Weave Fabric over Bluetooth",
+                    leading = { RowIcon(Icons.Rounded.Bluetooth, MaterialTheme.colorScheme.primary) },
+                    onClick = onOpenGuardWifiSetup,
+                )
+                NestInsetDivider(startInset = 16.dp)
+                NestListRow(
                     title = "System checkup",
                     subtitle = "Make sure everything is working",
                     onClick = {
@@ -406,7 +416,7 @@ fun SettingsScreen(
             }
 
             Text(
-                text = "Nest Guard · version 1.0",
+                text = "Nest Guard · version ${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 textAlign = TextAlign.Center,

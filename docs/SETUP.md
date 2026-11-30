@@ -1,6 +1,12 @@
-# Step-by-Step Setup Guide
+# Step-by-Step Setup Guide (Classic Install & Direct Cloud VPS)
 
 > **Reminder:** Read [DISCLAIMER.md](../DISCLAIMER.md) before proceeding. There is **no warranty and no support** — you operate this system entirely at your own risk.
+
+> [!TIP]
+> **Installing on a local Home Linux Server (Raspberry Pi, mini-PC, NAS)?**
+> For most users, **[EASY_SETUP.md](EASY_SETUP.md)** is much faster: run one command (`curl -fsSL https://raw.githubusercontent.com/osahum/nest-secure-resurrection/main/install.sh | sudo bash`), use **1 LAN IP**, and finish everything in the **Guided 4-Step Browser Wizard** (including Apple HomeKit in Docker Compose, automatic firewall rules, and zero-terminal Bluetooth Wi-Fi Setup).
+>
+> Use **this guide** if you want the **Classic `server/setup.sh` install** (3 static LAN IPs on port `11095` + host `systemd`), **Mode B (Direct Cloud VPS)**, or CLI / build-from-source instructions.
 
 ---
 
@@ -8,20 +14,20 @@
 
 Gather these items before running the installer:
 
-1. **A Linux home server on the same LAN as your Nest Guard** (Raspberry Pi, Dell Wyse thin client, mini-PC, old laptop, or Linux VM) with:
+1. **A Linux server** (Raspberry Pi, Dell Wyse thin client, mini-PC, old laptop, Linux VM, or Cloud VPS) with:
    - Docker (`docker` CLI & running daemon)
    - Python 3.10+
    - `openssl` and `iproute2`
-   - A static LAN IP reservation in your router + **2 spare static LAN IPs** outside your router's DHCP pool.
-2. **Bluetooth (BLE)** on either your Linux home server **or** a Mac/Linux laptop nearby *(only needed once for Step 0 if your Nest Guard is factory-reset and not on your Wi-Fi yet)*.
-3. **Your Nest Guard's printed 6-character Entry Key** (printed on the underside label).
-4. **Optional:** Your **Nest Detect** sensors (with fresh CR123A 3V lithium batteries and their 6-character Entry Keys) and **Nest Tags**.
+   - **Mode A (Classic Home Server):** A static LAN IP reservation in your router + **2 spare static LAN IPs** outside your router's DHCP pool.
+   - **Mode B (Direct Cloud VPS):** 1 public IPv4 address (no extra IPs needed).
+2. **Your Nest Guard's printed 6-character Entry Key** (printed on the underside label).
+3. **Optional:** Your **Nest Detect** sensors (with fresh CR123A 3V lithium batteries and their 6-character Entry Keys) and **Nest Tags**.
 
 ---
 
 ## Step 0 — First-Time Setup for a Factory-Reset Nest Guard (BLE Wi-Fi & Fabric)
 
-If your Nest Guard is **factory-reset** (pulsing blue/waiting for setup, not on your Wi-Fi yet, and has no Fabric ID), run the included cross-platform BLE provisioning tool from **any Linux machine (BlueZ) or Mac** within Bluetooth range of Nest Guard.
+If your Nest Guard is **factory-reset** (pulsing blue/waiting for setup, not on your Wi-Fi yet, and has no Fabric ID), you can put it on Wi-Fi with **zero terminal commands** or via the Python CLI below.
 
 *(Skip to Step 1 if your Nest Guard is already on your home Wi-Fi and already has a Weave Fabric ID.)*
 
@@ -31,7 +37,13 @@ If your Guard was previously tied to a retired Google/Nest cloud account and wil
 2. Press and hold the **`2`** button on Nest Guard's keypad (keep holding while it runs a brief check until Guard announces *"Release to erase all settings"*).
 3. Release the button and wait for it to finish resetting (light ring pulses blue). *(Holding `5` only restarts Guard without resetting it.)*
 
-### Provision Wi-Fi & Create a Local Weave Fabric over BLE
+### Option A — Zero-Terminal Bluetooth Wi-Fi Setup (Easiest)
+- **Android App (`NestSecureResurrection-v1.1.0.apk`):** Open the app → tap **Put factory-reset Guard on Wi-Fi (Bluetooth)** on the welcome screen or in **Settings** → scan, enter your 6-character Entry Key and home Wi-Fi credentials. It creates a local Fabric, joins Guard to Wi-Fi, and displays your `Node ID` and `Fabric ID`.
+- **iOS App (`NestSecureResurrection-v1.1.0.ipa`):** Open the app → tap **Put Guard on Wi-Fi (Bluetooth)** on the welcome screen or in **Settings** → scan and connect over CoreBluetooth.
+- **Browser Wizard (Chrome/Edge):** Inside Step 1 of the Web Setup Portal, click **My Guard is pulsing blue (not on Wi-Fi yet)**.
+
+### Option B — Cross-Platform Python CLI (`guard_ble_provision.py`)
+Run on **any Linux machine (BlueZ) or Mac** within Bluetooth range of Nest Guard (also used for Direct Cloud VPS `--register-service` enrollment in Step 4):
 ```bash
 git clone https://github.com/osahum/nest-secure-resurrection.git
 cd nest-secure-resurrection
@@ -53,11 +65,11 @@ Check your router's DHCP table to note the LAN IPv4 address assigned to Nest Gua
 
 ---
 
-## Step 1 — Assign 3 Static LAN IPs *(Mode A: Home Server Only)*
+## Step 1 — Assign 3 Static LAN IPs *(Classic Mode A: Home Server Only)*
 
 > **Using Mode B (Direct Cloud VPS)?** Skip Step 1! On a single-IP VPS, `setup.sh` automatically binds Directory, Gateway, and Pairing to ports `11095`, `11096`, and `11097` on your VPS's single IP — just open TCP/UDP `11095–11097` and TCP `443` in your VPS firewall and jump straight to Step 3.
 
-Nest Guard's stock firmware speaks Weave on standard port **11095** to three separate service endpoints (**Directory**, **Gateway/Tunnel**, and **Pairing**). On a local home server, assign **three static IPv4 addresses** on the same LAN subnet to your server's network interface (for example, `192.168.1.50`, `192.168.1.51`, and `192.168.1.52`, reserving all three outside your router's DHCP range).
+Nest Guard's stock firmware speaks Weave on standard port **11095** to three separate service endpoints (**Directory**, **Gateway/Tunnel**, and **Pairing**). In Classic Mode A, assign **three static IPv4 addresses** on the same LAN subnet to your server's network interface (for example, `192.168.1.50`, `192.168.1.51`, and `192.168.1.52`, reserving all three outside your router's DHCP range). *(If you'd rather use a single LAN IP on ports `11095–11097`, use [EASY_SETUP.md](EASY_SETUP.md) instead.)*
 
 ### Example A: NetworkManager (`nmcli` — Fedora / RHEL / Ubuntu Desktop)
 ```bash
@@ -100,7 +112,7 @@ Make sure your host firewall (e.g., `ufw` or `firewalld`) allows **LAN-only** tr
 ## Step 2 — Find Your Nest Guard's Node ID and Fabric ID
 
 If you don't already know your Nest Guard's 16-hex Weave Node ID (`18b4300000xxxxxx`) and Fabric ID:
-- The **Node ID** matches the Nest Guard's Wi-Fi MAC / EUI-64 printed on its label (often `18b4300000xxxxxx`) or visible via BLE/OpenWeave discovery.
+- The **Node ID** matches the Nest Guard's Wi-Fi MAC / EUI-64 printed on its label (often `18b4300000xxxxxx`) or printed during Bluetooth Wi-Fi Setup in Step 0.
 - Once the Docker image is built (or using `guard_status.py`), run a live PASE read with your 6-character Entry Key:
   ```bash
   NSR_GUARD_NODE_ID=18b4300000xxxxxx NSR_GUARD_IP=192.168.1.100 \
@@ -113,7 +125,7 @@ If you don't already know your Nest Guard's 16-hex Weave Node ID (`18b4300000xxx
 
 ## Step 3 — Install the Server Stack
 
-Clone the repository onto your home Linux server and run the interactive installer:
+Clone the repository onto your Linux server and run the interactive installer:
 
 ```bash
 git clone https://github.com/osahum/nest-secure-resurrection.git
@@ -122,9 +134,9 @@ sudo ./server/setup.sh
 ```
 
 What `setup.sh` does:
-1. Creates `/etc/nest-secure-resurrection.env` (`chmod 600`) with your LAN IPs, Nest Guard Node ID, and Fabric ID.
-2. Builds the `nest-secure-resurrection:latest` Docker image (clones upstream `openweave/openweave-core` at commit `e3c8ca3d`, applies `server/patches/`, and compiles `owner-service-v2`, `weave`, and Python `_WeaveDeviceMgr.so`).
-   - *First build takes ~5–15 minutes depending on CPU speed.*
+1. Creates `/etc/nest-secure-resurrection.env` (`chmod 600`) with your LAN/VPS IPs, Nest Guard Node ID, and Fabric ID.
+2. Builds the `nest-secure-resurrection:latest` Docker image (clones upstream `openweave/openweave-core` at commit `e3c8ca3d`, applies `server/patches/`, and compiles `owner-service-v2`, `weave`, and Python `_WeaveDeviceMgr.so`). *(Tip: pre-built multi-arch images are also published at `ghcr.io/osahum/nest-secure-resurrection:latest` for Easy Setup.)*
+   - *First local build takes ~5–15 minutes depending on CPU speed.*
 3. Generates your own unique local **secp224r1 OpenWeave CA & endpoint certificates** in `/var/lib/nest-guard-controller/service-identity-v2/`.
 4. Launches the three Docker containers (`wyse-owner-directory`, `wyse-owner-pairing`, `wyse-owner-gateway`) with `--restart unless-stopped`.
 5. Installs and starts `nest-guard-api.service` (systemd) on port `8420` and auto-generates a cryptographically random API Bearer Token at:
@@ -173,8 +185,8 @@ Because a remote VPS cannot reach your home LAN directly during the one-time enr
 
 What happens:
 1. Issues a one-time pairing token in your local SQLite `accounts.sqlite` database.
-2. Connects directly to Nest Guard over your LAN using PASE (Entry Key).
-3. Provisions your local `service-config.weave` and triggers service registration against your local Directory, Pairing, and Gateway containers.
+2. Connects to Nest Guard using PASE (Entry Key).
+3. Provisions your local `service-config.weave` and triggers service registration against your Directory, Pairing, and Gateway containers.
 4. Nest Guard opens its persistent encrypted Weave Tunnel to `wyse-owner-gateway` and begins streaming live WDM state!
 
 Verify Guard is connected and online:
@@ -205,9 +217,9 @@ Or from the command line on your server (runs inside the gateway container's tun
 
 ## Step 6 — Install & Configure the Android or iOS App
 
-### Option A: Download Pre-Built Releases (Android APK / iOS IPA)
-- **Android:** Download `NestSecureResurrection-v1.0.2.apk` from the **[GitHub Releases](../../releases)** page and install it on your phone (enable *Install unknown apps* if prompted).
-- **iPhone / iPad:** Download `NestSecureResurrection-v1.0.2.ipa` from **[GitHub Releases](../../releases)** and install it for free using **SideStore**, **Sideloadly**, or **AltStore** — or skip sideloading and pair directly with **Apple Home** using the built-in local HomeKit bridge. *(Heads-up: Apple requires signing sideloaded `.ipa` files with a free Apple ID, trusting the developer profile in **Settings → General → VPN & Device Management**, enabling **Developer Mode** under **Settings → Privacy & Security** with a quick reboot, and refreshing every 7 days on free Apple IDs.)* See **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md)** for full step-by-step instructions.
+### Option A: Download Pre-Built v1.1.0 Releases (Android APK / iOS IPA)
+- **Android:** Download `NestSecureResurrection-v1.1.0.apk` from the **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** page and install it on your phone (enable *Install unknown apps* if prompted).
+- **iPhone / iPad:** Download `NestSecureResurrection-v1.1.0.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** and install it for free using **SideStore**, **Sideloadly**, or **AltStore** — or skip sideloading and pair directly with **Apple Home** using the built-in local HomeKit bridge. *(Heads-up: Apple requires signing sideloaded `.ipa` files with a free Apple ID, trusting the developer profile in **Settings → General → VPN & Device Management**, enabling **Developer Mode** under **Settings → Privacy & Security** with a quick reboot, and refreshing every 7 days on free Apple IDs.)* See **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md)** for full step-by-step instructions.
 
 ### Option B: Build from Source (Android / iOS)
 - **Android** — requires **JDK 21** and the **Android SDK (API 36)**:
@@ -239,8 +251,9 @@ No need to copy/paste a 64-character hex API key onto your phone:
    sudo python3 /opt/nest-guard-owner-service/nsr_pair_qr.py --url https://alarm.yourdomain.com --name "Home"
    ```
 2. **Or open the Built-In Web Setup Portal in your browser:**
-   Open `http://<HOME_SERVER_IP>:8420/setup` (or click the one-click `#token=...` link printed by `setup.sh` / `nsr_pair_qr.py`). From the web page you can:
-   - Check live Nest Guard & Detect online status
+   Open `http://<HOME_SERVER_IP>:8420/setup` (or click the one-click `#token=...` link printed by `setup.sh` / `nsr_pair_qr.py`). From the Guided Web Setup Portal & Live Dashboard you can:
+   - Check live Nest Guard & Detect online status and open the **Diagnostics Drawer**
+   - Auto-detect & save your **Home Timezone** and create your **Master Passcode**
    - Customize your server URL (LAN, Tailscale, or HTTPS domain) and display a live scannable **App Pairing QR** for Android & iOS
    - Pair **Nest Detect** sensors straight from your browser
    - View your **Apple HomeKit** QR & 8-digit setup code (when enabled)
@@ -262,6 +275,5 @@ To receive live alerts and arm/disarm while away from your home Wi-Fi, see **[RE
 ## Running Backend Unit Tests
 
 ```bash
-cd server
-python3 -m pytest tests/ -v
+python3 -m unittest discover -s server/tests -p "test_*.py" -v
 ```

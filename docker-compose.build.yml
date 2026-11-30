@@ -1,0 +1,17 @@
+# Build the server image locally instead of downloading the published one.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml build
+#   docker compose up -d
+#
+# The first build compiles OpenWeave and takes roughly 10–20 minutes.
+
+services:
+  directory:
+    build:
+      context: ./server
+  pairing:
+    build:
+      context: ./server
+  app:
+    build:
+      context: ./server

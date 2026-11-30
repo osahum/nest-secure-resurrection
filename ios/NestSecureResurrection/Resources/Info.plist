@@ -31,6 +31,8 @@
 	<string>Nest Guard connects directly to your self-hosted local server on your home network.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan your server setup QR code to connect Nest Guard automatically.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Nest Guard uses Bluetooth to discover a factory-reset Nest Guard and connect it to your home Wi-Fi.</string>
 	<key>NFCReaderUsageDescription</key>
 	<string>Hold a Nest Tag against the top of your iPhone to pair it with Nest Guard.</string>
 	<key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>

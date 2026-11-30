@@ -9,6 +9,7 @@ struct HomeView: View {
     @State private var showHealthSheet = false
     @State private var showAddDetect = false
     @State private var showQRScanner = false
+    @State private var showGuardWifiSetup = false
 
     var body: some View {
         NavigationStack {
@@ -40,6 +41,16 @@ struct HomeView: View {
                                     .padding(.vertical, 6)
                             }
                             .buttonStyle(.borderedProminent)
+
+                            Button {
+                                showGuardWifiSetup = true
+                            } label: {
+                                Label("Put Guard on Wi-Fi (Bluetooth)", systemImage: "dot.radiowaves.left.and.right")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 5)
+                            }
+                            .buttonStyle(.bordered)
 
                             Button("Enter Manually in Settings", action: onOpenSettings)
                                 .font(.subheadline.weight(.medium))
@@ -263,6 +274,9 @@ struct HomeView: View {
                     next.homeName = payload.homeName
                     store.saveConfig(next, reconnect: true)
                 }
+            }
+            .sheet(isPresented: $showGuardWifiSetup) {
+                GuardWifiSetupView(store: store)
             }
         }
     }

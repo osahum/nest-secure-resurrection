@@ -60,12 +60,25 @@ FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libstdc++6 libsqlite3-0 iproute2 python3 openssl \
-    && rm -rf /var/lib/apt/lists/*
+    libstdc++6 libsqlite3-0 iproute2 python3 python3-pip openssl tzdata ca-certificates \
+    && pip3 install --no-cache-dir --prefer-binary 'HAP-python[QRCode]' \
+    && apt-get purge -y --auto-remove python3-pip \
+    && rm -rf /var/lib/apt/lists/* /root/.cache \
+    && python3 -c "import pyhap.accessory_driver, pyhap.accessory, zeroconf, pyqrcode"
 
 COPY --from=builder /build/owner-service/owner-service-v2 /usr/local/bin/owner-service-v2
 COPY --from=builder /build/openweave-build/src/tools/weave/weave /usr/local/bin/weave
 COPY --from=builder /build/openweave-src/src/device-manager/python/openweave /opt/openweave-python/openweave
 COPY --from=builder /build/openweave-build/src/device-manager/python/.libs/_WeaveDeviceMgr.so /opt/openweave-python/openweave/_WeaveDeviceMgr.so
 
+# 5. Server scripts for the Docker Compose install (docker-compose.yml), laid out exactly as
+#    setup.sh installs them on a host so every script's default paths work unchanged.
+#    Copied last so editing a script never invalidates the OpenWeave build layers above.
+COPY enrollment/*.py /opt/nest-guard-enrollment/
+COPY owner-service/*.py /opt/nest-guard-enrollment/owner-service-v2/
+RUN ln -s /usr/local/bin/owner-service-v2 /opt/nest-guard-enrollment/owner-service-v2/owner-service-v2 \
+    && ln -s /opt/openweave-python/openweave /opt/nest-guard-enrollment/openweave
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+# Classic install (setup.sh) runs the service binary directly; Compose overrides this with nsr_role_runner.py.
 ENTRYPOINT ["/usr/local/bin/owner-service-v2"]

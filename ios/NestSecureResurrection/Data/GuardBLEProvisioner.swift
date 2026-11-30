@@ -1,0 +1,615 @@
+import CoreBluetooth
+import Foundation
+import NestGuardCore
+import Observation
+
+public struct DiscoveredBLEGuard: Identifiable, Equatable {
+    public let id: UUID
+    public let name: String
+    public let nodeID: UInt64
+    public let nodeIDHex: String
+    public let rssi: Int
+    public let statusFlags: UInt8?
+}
+
+public enum BLEProvisionStage: Int, CaseIterable {
+    case connecting = 0
+    case handshake = 1
+    case authenticating = 2
+    case creatingFabric = 3
+    case provisioningWiFi = 4
+    case testingWiFi = 5
+    case done = 6
+
+    public var label: String {
+        switch self {
+        case .connecting: return "Connecting over Bluetooth"
+        case .handshake: return "Opening WoBLE session"
+        case .authenticating: return "Verifying 6-character Entry Key"
+        case .creatingFabric: return "Preparing local Weave Fabric"
+        case .provisioningWiFi: return "Sending home Wi-Fi credentials"
+        case .testingWiFi: return "Testing Wi-Fi connection (up to 45s)"
+        case .done: return "Nest Guard is on Wi-Fi"
+        }
+    }
+}
+
+public struct BLEProvisionResult: Equatable {
+    public let nodeIDHex: String
+    public let fabricIDHex: String
+    public let networkID: UInt32
+    public let ssid: String
+    public let createdNewFabric: Bool
+}
+
+@MainActor
+@Observable
+final class GuardBLEProvisioner: NSObject {
+    var scanning = false
+    var discoveredGuards: [DiscoveredBLEGuard] = []
+    var provisioning = false
+    var activeStage: BLEProvisionStage?
+    var result: BLEProvisionResult?
+    var errorMessage: String?
+
+    private let serviceUUID = CBUUID(string: WoBLEConstants.serviceShortUUIDString)
+    private let c1UUID = CBUUID(string: WoBLEConstants.c1UUIDString)
+    private let c2UUID = CBUUID(string: WoBLEConstants.c2UUIDString)
+
+    private var central: CBCentralManager?
+    private var peripheralsByID: [UUID: CBPeripheral] = [:]
+    private var activePeripheral: CBPeripheral?
+    private var c1Char: CBCharacteristic?
+    private var c2Char: CBCharacteristic?
+
+    private var framer = WoBLEFramer()
+    private var rxQueue: [Data] = []
+    private var rxWaiters: [CheckedContinuation<Data, Error>] = []
+    private var ackWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private var poweredOnContinuation: CheckedContinuation<Void, Error>?
+    private var connectContinuation: CheckedContinuation<Void, Error>?
+    private var servicesContinuation: CheckedContinuation<Void, Error>?
+    private var characteristicsContinuation: CheckedContinuation<Void, Error>?
+    private var notifyContinuation: CheckedContinuation<Void, Error>?
+    private var readyContinuation: CheckedContinuation<Void, Error>?
+    private var writeContinuation: CheckedContinuation<Void, Error>?
+
+    private var scanStopTask: Task<Void, Never>?
+    private var provisionTask: Task<Void, Never>?
+
+    func startScan() {
+        cancelAll()
+        errorMessage = nil
+        discoveredGuards = []
+        peripheralsByID = [:]
+        scanning = true
+
+        let mgr = ensureCentral()
+        scanStopTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.waitForBluetoothPoweredOn(mgr)
+                mgr.scanForPeripherals(
+                    withServices: [self.serviceUUID],
+                    options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
+                )
+                try await Task.sleep(for: .seconds(10))
+                mgr.stopScan()
+                self.scanning = false
+                if self.discoveredGuards.isEmpty {
+                    self.errorMessage = "No Nest Guard found over Bluetooth. Plug it in nearby and press its center button to wake it up."
+                }
+            } catch is CancellationError {
+                mgr.stopScan()
+                self.scanning = false
+            } catch {
+                mgr.stopScan()
+                self.scanning = false
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func stopScan() {
+        scanStopTask?.cancel()
+        scanStopTask = nil
+        central?.stopScan()
+        scanning = false
+    }
+
+    func startProvisioning(guardDevice: DiscoveredBLEGuard, entryKey: String, ssid: String, password: String) {
+        stopScan()
+        provisionTask?.cancel()
+        errorMessage = nil
+        result = nil
+        provisioning = true
+        activeStage = .connecting
+
+        provisionTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.disconnectActive()
+                self.provisioning = false
+            }
+            do {
+                let res = try await self.runProvisionFlow(
+                    guardDevice: guardDevice,
+                    entryKey: entryKey,
+                    ssid: ssid,
+                    password: password
+                )
+                self.activeStage = .done
+                self.result = res
+            } catch is CancellationError {
+                self.activeStage = nil
+            } catch {
+                self.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelAll() {
+        scanStopTask?.cancel()
+        scanStopTask = nil
+        provisionTask?.cancel()
+        provisionTask = nil
+        central?.stopScan()
+        disconnectActive()
+        scanning = false
+        provisioning = false
+    }
+
+    private func ensureCentral() -> CBCentralManager {
+        if let central { return central }
+        let mgr = CBCentralManager(delegate: self, queue: .main)
+        self.central = mgr
+        return mgr
+    }
+
+    private func waitForBluetoothPoweredOn(_ mgr: CBCentralManager) async throws {
+        switch mgr.state {
+        case .poweredOn:
+            return
+        case .poweredOff:
+            throw GuardBLEProvisionError.bluetoothUnavailable("Bluetooth is turned off. Turn on Bluetooth in Settings and try again.")
+        case .unauthorized:
+            throw GuardBLEProvisionError.bluetoothUnavailable("Bluetooth access is denied. Allow Bluetooth for Nest Guard in Settings.")
+        case .unsupported:
+            throw GuardBLEProvisionError.bluetoothUnavailable("Bluetooth Low Energy is not supported on this device.")
+        default:
+            try await withThrowingTimeout(seconds: 8) {
+                try await withCheckedThrowingContinuation { cont in
+                    self.poweredOnContinuation = cont
+                }
+            }
+        }
+    }
+
+    private func runProvisionFlow(
+        guardDevice: DiscoveredBLEGuard,
+        entryKey: String,
+        ssid: String,
+        password: String
+    ) async throws -> BLEProvisionResult {
+        let trimmedSsid = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wifiTLV = try WeaveProtocolHelpers.buildWiFiNetworkInfo(ssid: trimmedSsid, password: password)
+        let pase = try PASEInitiator(peerNode: guardDevice.nodeID, entryKey: entryKey)
+
+        let mgr = ensureCentral()
+        try await waitForBluetoothPoweredOn(mgr)
+
+        guard let peripheral = peripheralsByID[guardDevice.id] ?? mgr.retrievePeripherals(withIdentifiers: [guardDevice.id]).first else {
+            throw GuardBLEProvisionError.bluetoothUnavailable("Selected Nest Guard is no longer available. Scan again.")
+        }
+
+        framer = WoBLEFramer()
+        rxQueue.removeAll()
+        activePeripheral = peripheral
+        peripheral.delegate = self
+
+        // 1. Connect + Discover GATT
+        activeStage = .connecting
+        try await withThrowingTimeout(seconds: 20) {
+            try await withCheckedThrowingContinuation { cont in
+                self.connectContinuation = cont
+                mgr.connect(peripheral, options: nil)
+            }
+        }
+
+        let maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
+        framer.maxFrag = max(20, min(120, maxWrite))
+
+        try await withThrowingTimeout(seconds: 15) {
+            try await withCheckedThrowingContinuation { cont in
+                self.servicesContinuation = cont
+                peripheral.discoverServices([self.serviceUUID])
+            }
+        }
+
+        guard let service = peripheral.services?.first(where: { $0.uuid == serviceUUID }) else {
+            throw GuardBLEProvisionError.exchangeError("Nest Guard WoBLE service (0xFEAF) not found.")
+        }
+
+        try await withThrowingTimeout(seconds: 15) {
+            try await withCheckedThrowingContinuation { cont in
+                self.characteristicsContinuation = cont
+                peripheral.discoverCharacteristics([self.c1UUID, self.c2UUID], for: service)
+            }
+        }
+
+        guard let c1 = service.characteristics?.first(where: { $0.uuid == c1UUID }),
+              let c2 = service.characteristics?.first(where: { $0.uuid == c2UUID })
+        else {
+            throw GuardBLEProvisionError.exchangeError("Nest Guard WoBLE characteristics missing.")
+        }
+        c1Char = c1
+        c2Char = c2
+
+        // 2. Enable C2 indications/notifications & send WoBLE handshake
+        activeStage = .handshake
+        try await withThrowingTimeout(seconds: 10) {
+            try await withCheckedThrowingContinuation { cont in
+                self.notifyContinuation = cont
+                peripheral.setNotifyValue(true, for: c2)
+            }
+        }
+
+        try await writeC1(WoBLEConstants.handshakeReq)
+        if !framer.ready {
+            try await withThrowingTimeout(seconds: 15) {
+                try await withCheckedThrowingContinuation { cont in
+                    self.readyContinuation = cont
+                }
+            }
+        }
+
+        // 3. PASE Authentication
+        activeStage = .authenticating
+        let step1Frame = try pase.buildStep1Frame()
+        try await sendWeaveFrame(step1Frame)
+        let r1Raw = try await waitRxFrame(timeoutSeconds: 15)
+        let r2Raw = try await waitRxFrame(timeoutSeconds: 15)
+        let step2Frame = try pase.processResponderFrames(r1Raw: r1Raw, r2Raw: r2Raw)
+        try await sendWeaveFrame(step2Frame)
+        let r3Raw = try await waitRxFrame(timeoutSeconds: 15)
+        let session = try pase.verifyResponderConfirmation(r3Raw: r3Raw)
+
+        // 4. Echo + Identify + CreateFabric (if factory-reset)
+        _ = try await executeRequest(session: session, name: "Echo", profile: 0x00000001, messageType: 1, payload: Data("hello".utf8))
+        let ident = try await executeRequest(session: session, name: "Identify", profile: 0x0000000E, messageType: 1, payload: Data())
+        var fabricID = try WeaveProtocolHelpers.parseIdentifyFabricID(ident.body)
+        var createdFabric = false
+
+        if fabricID == 0 {
+            activeStage = .creatingFabric
+            _ = try await executeRequest(session: session, name: "CreateFabric", profile: 0x00000005, messageType: 1, payload: Data())
+            let ident2 = try await executeRequest(session: session, name: "Identify", profile: 0x0000000E, messageType: 1, payload: Data())
+            fabricID = try WeaveProtocolHelpers.parseIdentifyFabricID(ident2.body)
+            createdFabric = true
+        }
+
+        // 5. AddNetworkV2 + EnableNetwork + TestConnectivity
+        activeStage = .provisioningWiFi
+        let addResp = try await executeRequest(session: session, name: "AddNetworkV2", profile: 0x00000003, messageType: 14, payload: wifiTLV)
+        let netID = try WeaveProtocolHelpers.parseAddNetworkComplete(addResp.body)
+        var netIDLe = netID.littleEndian
+        let netIDData = withUnsafeBytes(of: &netIDLe) { Data($0) }
+        _ = try await executeRequest(session: session, name: "EnableNetwork", profile: 0x00000003, messageType: 7, payload: netIDData)
+
+        activeStage = .testingWiFi
+        _ = try await executeRequest(session: session, name: "TestConnectivity", profile: 0x00000003, messageType: 9, payload: netIDData, timeoutSeconds: 45)
+
+        return BLEProvisionResult(
+            nodeIDHex: String(format: "%016llx", guardDevice.nodeID),
+            fabricIDHex: String(format: "%016llx", fabricID),
+            networkID: netID,
+            ssid: trimmedSsid,
+            createdNewFabric: createdFabric
+        )
+    }
+
+    private func executeRequest(
+        session: WeaveSession,
+        name: String,
+        profile: UInt32,
+        messageType: UInt8,
+        payload: Data,
+        timeoutSeconds: TimeInterval = 15
+    ) async throws -> WeaveDecodedMessage {
+        let eid = session.nextEID()
+        let frame = try session.encodeEncrypted(profile: profile, messageType: messageType, payload: payload, eid: eid)
+        try await sendWeaveFrame(frame)
+        let rxRaw = try await waitRxFrame(timeoutSeconds: timeoutSeconds)
+        let decoded = try session.decodeAuthenticated(rxRaw, expectedEID: eid)
+        if decoded.prof == 0 && decoded.mtype == 1 {
+            guard decoded.body.count >= 6 else {
+                throw GuardBLEProvisionError.exchangeError("Truncated StatusReport")
+            }
+            let b = Array(decoded.body)
+            let srProf = UInt32(b[0]) | (UInt32(b[1]) << 8) | (UInt32(b[2]) << 16) | (UInt32(b[3]) << 24)
+            let srCode = UInt16(b[4]) | (UInt16(b[5]) << 8)
+            if srProf != 0 || srCode != 0 {
+                throw GuardBLEProvisionError.statusReport(profile: srProf, code: srCode)
+            }
+            return decoded
+        }
+        let expected: (UInt32, Set<UInt8>)? = switch name {
+        case "Echo": (0x00000001, [2])
+        case "Identify": (0x0000000E, [2])
+        case "GetNetworks": (0x00000003, [12])
+        case "AddNetworkV2": (0x00000003, [4])
+        default: nil
+        }
+        guard let expected, decoded.prof == expected.0, expected.1.contains(decoded.mtype) else {
+            throw GuardBLEProvisionError.exchangeError(
+                String(format: "Unexpected response to %@: prof=0x%08x type=%d", name, decoded.prof, decoded.mtype)
+            )
+        }
+        return decoded
+    }
+
+    private func writeC1(_ data: Data) async throws {
+        guard let peripheral = activePeripheral, let c1 = c1Char else {
+            throw GuardBLEProvisionError.disconnected
+        }
+        try await withThrowingTimeout(seconds: 10) {
+            try await withCheckedThrowingContinuation { cont in
+                self.writeContinuation = cont
+                peripheral.writeValue(data, for: c1, type: .withResponse)
+            }
+        }
+    }
+
+    private func sendWeaveFrame(_ rawWeave: Data) async throws {
+        let packets = framer.encodeWeaveFrame(rawWeave)
+        for (seq, pkt) in packets {
+            while true {
+                let unacked: Int = if framer.lastAckedTx < 0 {
+                    Int(seq) + 1
+                } else {
+                    (Int(seq) - framer.lastAckedTx) & 0xFF
+                }
+                if unacked < framer.remoteWin { break }
+                let gotAck = await waitForAckSignal(timeoutSeconds: 2.0)
+                if !gotAck { break }
+            }
+            try await writeC1(pkt)
+        }
+    }
+
+    private func waitForAckSignal(timeoutSeconds: TimeInterval) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { @MainActor [weak self] in
+                await withCheckedContinuation { cont in
+                    self?.ackWaiters.append(cont)
+                }
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private func waitRxFrame(timeoutSeconds: TimeInterval) async throws -> Data {
+        if !rxQueue.isEmpty {
+            return rxQueue.removeFirst()
+        }
+        return try await withThrowingTimeout(seconds: timeoutSeconds) {
+            try await withCheckedThrowingContinuation { cont in
+                self.rxWaiters.append(cont)
+            }
+        }
+    }
+
+    private func withThrowingTimeout<T>(seconds: TimeInterval, operation: @escaping () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw GuardBLEProvisionError.timeout("Timed out waiting for Nest Guard over Bluetooth.")
+            }
+            let value = try await group.next()!
+            group.cancelAll()
+            return value
+        }
+    }
+
+    private func disconnectActive() {
+        if let p = activePeripheral {
+            central?.cancelPeripheralConnection(p)
+        }
+        activePeripheral = nil
+        c1Char = nil
+        c2Char = nil
+        failAllWaiters(GuardBLEProvisionError.disconnected)
+    }
+
+    private func failAllWaiters(_ error: Error) {
+        poweredOnContinuation?.resume(throwing: error); poweredOnContinuation = nil
+        connectContinuation?.resume(throwing: error); connectContinuation = nil
+        servicesContinuation?.resume(throwing: error); servicesContinuation = nil
+        characteristicsContinuation?.resume(throwing: error); characteristicsContinuation = nil
+        notifyContinuation?.resume(throwing: error); notifyContinuation = nil
+        readyContinuation?.resume(throwing: error); readyContinuation = nil
+        writeContinuation?.resume(throwing: error); writeContinuation = nil
+        let waiters = rxWaiters
+        rxWaiters.removeAll()
+        for w in waiters { w.resume(throwing: error) }
+        let acks = ackWaiters
+        ackWaiters.removeAll()
+        for a in acks { a.resume() }
+    }
+}
+
+// MARK: - CBCentralManagerDelegate & CBPeripheralDelegate
+
+extension GuardBLEProvisioner: CBCentralManagerDelegate, CBPeripheralDelegate {
+    nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        Task { @MainActor in
+            switch central.state {
+            case .poweredOn:
+                poweredOnContinuation?.resume()
+                poweredOnContinuation = nil
+            case .poweredOff:
+                poweredOnContinuation?.resume(throwing: GuardBLEProvisionError.bluetoothUnavailable("Bluetooth is turned off."))
+                poweredOnContinuation = nil
+            case .unauthorized:
+                poweredOnContinuation?.resume(throwing: GuardBLEProvisionError.bluetoothUnavailable("Bluetooth permission denied."))
+                poweredOnContinuation = nil
+            case .unsupported:
+                poweredOnContinuation?.resume(throwing: GuardBLEProvisionError.bluetoothUnavailable("Bluetooth LE unsupported."))
+                poweredOnContinuation = nil
+            default:
+                break
+            }
+        }
+    }
+
+    nonisolated func centralManager(
+        _ central: CBCentralManager,
+        didDiscover peripheral: CBPeripheral,
+        advertisementData: [String: Any],
+        rssi RSSI: NSNumber
+    ) {
+        let svcData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data]
+        let raw = svcData?[CBUUID(string: WoBLEConstants.serviceShortUUIDString)]
+            ?? svcData?[CBUUID(string: WoBLEConstants.serviceUUIDString)]
+        guard let raw, let info = WeaveProtocolHelpers.parseFEAFGuardInfo(raw) else { return }
+        let localName = (advertisementData[CBAdvertisementDataLocalNameKey] as? String)
+            ?? peripheral.name
+            ?? "Nest Guard"
+        let rssiVal = RSSI.intValue
+        Task { @MainActor in
+            peripheralsByID[peripheral.identifier] = peripheral
+            let item = DiscoveredBLEGuard(
+                id: peripheral.identifier,
+                name: localName,
+                nodeID: info.nodeID,
+                nodeIDHex: info.nodeIDHex,
+                rssi: rssiVal,
+                statusFlags: info.statusFlags
+            )
+            if let idx = discoveredGuards.firstIndex(where: { $0.id == item.id }) {
+                discoveredGuards[idx] = item
+            } else {
+                discoveredGuards.append(item)
+            }
+            discoveredGuards.sort { $0.rssi > $1.rssi }
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        Task { @MainActor in
+            connectContinuation?.resume()
+            connectContinuation = nil
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        let err = error ?? GuardBLEProvisionError.disconnected
+        Task { @MainActor in
+            connectContinuation?.resume(throwing: err)
+            connectContinuation = nil
+        }
+    }
+
+    nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        Task { @MainActor in
+            if activePeripheral?.identifier == peripheral.identifier {
+                failAllWaiters(error ?? GuardBLEProvisionError.disconnected)
+            }
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        Task { @MainActor in
+            if let error {
+                servicesContinuation?.resume(throwing: error)
+            } else {
+                servicesContinuation?.resume()
+            }
+            servicesContinuation = nil
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        Task { @MainActor in
+            if let error {
+                characteristicsContinuation?.resume(throwing: error)
+            } else {
+                characteristicsContinuation?.resume()
+            }
+            characteristicsContinuation = nil
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
+        Task { @MainActor in
+            if let error {
+                notifyContinuation?.resume(throwing: error)
+            } else {
+                notifyContinuation?.resume()
+            }
+            notifyContinuation = nil
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        Task { @MainActor in
+            if let error {
+                writeContinuation?.resume(throwing: error)
+            } else {
+                writeContinuation?.resume()
+            }
+            writeContinuation = nil
+        }
+    }
+
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard error == nil, let value = characteristic.value else { return }
+        Task { @MainActor in
+            let res = framer.handleRxPacket(value)
+            let acks = ackWaiters
+            ackWaiters.removeAll()
+            for a in acks { a.resume() }
+
+            switch res.event {
+            case .ready:
+                readyContinuation?.resume()
+                readyContinuation = nil
+            case .frame:
+                if let payload = res.payload {
+                    if !rxWaiters.isEmpty {
+                        let w = rxWaiters.removeFirst()
+                        w.resume(returning: payload)
+                    } else {
+                        rxQueue.append(payload)
+                    }
+                }
+                let expectedSeq = framer.rxLastSeq
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard let self, self.framer.hasUnackedRx, self.framer.rxLastSeq == expectedSeq else { return }
+                    let (_, pkt) = self.framer.buildStandaloneAck()
+                    try? await self.writeC1(pkt)
+                }
+            case .frag:
+                if res.needsImmediateAck {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.framer.hasUnackedRx else { return }
+                        let (_, pkt) = self.framer.buildStandaloneAck()
+                        try? await self.writeC1(pkt)
+                    }
+                }
+            case .ack:
+                break
+            }
+        }
+    }
+}

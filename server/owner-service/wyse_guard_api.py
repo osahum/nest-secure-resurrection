@@ -41,6 +41,7 @@ for _cand in (_HERE.parent, _HERE.parent / "enrollment", _HERE.parent / "local-e
 
 import guard_alarm  # type: ignore
 import nsr_pair_qr  # type: ignore
+import nsr_setup  # type: ignore
 import wyse_ghome  # type: ignore
 import wyse_homekit  # type: ignore
 import wyse_setup_ui  # type: ignore
@@ -2568,6 +2569,8 @@ class GuardApiContext:
         self.accounts_db = accounts_db
         self.detect_enroll_script = detect_enroll_script
         self.gateway_container = gateway_container
+        self.log_buffer = nsr_setup.DiagnosticLogBuffer()
+        self.setup = nsr_setup.SetupManager.for_accounts_db(accounts_db, log_buffer=self.log_buffer)
         self.token = ensure_api_token(token_file)
         self.ghome_config_file = ghome_config_file or (token_file.parent / "ghome-config.json")
         self.ghome_service_account_file = ghome_service_account_file or (
@@ -2612,8 +2615,30 @@ class GuardApiContext:
             self.homekit_state_file,
             enabled=homekit_enabled,
         )
+        self.record_diag("info", "api", "Guard API server initialized")
+        hk_err = getattr(self.homekit, "_last_error", None)
+        if hk_err:
+            self.record_diag("warn", "homekit", f"HomeKit bridge: {hk_err}")
         self._poller = threading.Thread(target=self._watch_state_loop, daemon=True)
         self._poller.start()
+
+    def _diagnostic_secrets(self) -> tuple[str, ...]:
+        items: list[str] = []
+        tok = str(getattr(self, "token", "") or "").strip()
+        if tok:
+            items.append(tok)
+        try:
+            raw = load_settings_raw(self.settings_file)
+            for key in ("fabric_secret_hex", "api_token"):
+                val = str(raw.get(key) or "").strip()
+                if val:
+                    items.append(val)
+        except Exception:
+            pass
+        return tuple(items)
+
+    def record_diag(self, level: str, source: str, message: str, *, code: str = "") -> None:
+        self.log_buffer.record(level, source, message, code=code, extra_secrets=self._diagnostic_secrets())
 
     def notify_homegraph_sync(self) -> bool:
         return self.ghome.notify_sync()
@@ -2943,6 +2968,11 @@ class GuardApiContext:
                 if last_arm is not None and cur_arm != last_arm:
                     self.broadcast("arm_change", normalized)
                 if last_ac is not None and cur_ac != last_ac:
+                    self.record_diag(
+                        "info" if cur_ac else "warn",
+                        "guard",
+                        "Nest Guard mains power restored" if cur_ac else "Nest Guard switched to backup battery",
+                    )
                     self.history.record_synthetic_event(
                         profile_id="0x00000019",
                         event_type=1 if cur_ac else 2,
@@ -2954,6 +2984,11 @@ class GuardApiContext:
                         device_name=guard_name,
                     )
                 if last_online is not None and cur_online != last_online:
+                    self.record_diag(
+                        "info" if cur_online else "warn",
+                        "guard",
+                        "Nest Guard online (local tunnel healthy)" if cur_online else "Nest Guard went offline",
+                    )
                     self.history.record_synthetic_event(
                         profile_id="0x00000017",
                         event_type=1 if cur_online else 2,
@@ -2984,6 +3019,12 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
             if self.command == "GET" and clean_path in ("/api/v1/events", "/api/v1/health") and code == "200":
                 return
             sys.stderr.write(f"[wyse-guard-api] {self.address_string()} {self.command} {clean_path} {code}\n")
+            if code.isdigit():
+                code_int = int(code)
+                if code_int >= 500:
+                    ctx.record_diag("error", "api", f"{self.command} {clean_path} -> {code}", code=f"HTTP_{code}")
+                elif code_int >= 400:
+                    ctx.record_diag("warn", "api", f"{self.command} {clean_path} -> {code}", code=f"HTTP_{code}")
 
         def _send_json(self, code: int, payload: Any) -> None:
             body = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
@@ -3048,6 +3089,10 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 return
 
             if not self._require_auth():
+                return
+
+            if path.startswith("/api/v1/setup/"):
+                nsr_setup.handle_get(self, ctx, path)
                 return
 
             if path == "/api/v1/status":
@@ -3229,6 +3274,10 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 ctx.ghome.handle_post(self, parsed)
                 return
             if not self._require_auth():
+                return
+
+            if path.startswith("/api/v1/setup/"):
+                nsr_setup.handle_post(self, ctx, path)
                 return
 
             if path == "/api/v1/homekit/reset-pairing":

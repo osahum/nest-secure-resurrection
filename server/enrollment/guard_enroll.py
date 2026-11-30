@@ -87,7 +87,16 @@ def validate_service_config(sc_path: Path, weave_tool: str = WEAVE_TOOL) -> byte
     return raw
 
 
+def containers_managed_by_docker() -> bool:
+    """False inside the Docker Compose install, where this script runs in the gateway container itself."""
+    if os.environ.get("NSR_SKIP_CONTAINER_CHECK", "").strip().lower() in ("1", "true", "yes", "on"):
+        return False
+    return shutil.which("docker") is not None
+
+
 def check_containers() -> str:
+    if not containers_managed_by_docker():
+        return ""
     for name in REQUIRED_CONTAINERS:
         proc = subprocess.run(
             ["docker", "inspect", "-f", "{{.State.Running}}", name],
@@ -218,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     lan_pcap = OWNER_V2_DIR / "last-enroll-lan.pcap"
     tun_pcap = OWNER_V2_DIR / "last-enroll-tun.pcap"
     cap_procs: list[subprocess.Popen] = []
-    if args.capture_pcap and shutil.which("tcpdump"):
+    if args.capture_pcap and gw_pid and shutil.which("tcpdump"):
         for p in (lan_pcap, tun_pcap):
             p.unlink(missing_ok=True)
         cap_procs.append(
@@ -285,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
 
     db_row = query_db_binding(args.database)
     logs: dict[str, str] = {}
-    for name in REQUIRED_CONTAINERS:
+    for name in REQUIRED_CONTAINERS if containers_managed_by_docker() else ():
         logs[name] = subprocess.run(
             ["docker", "logs", "--tail", "40", name],
             stdout=subprocess.PIPE,

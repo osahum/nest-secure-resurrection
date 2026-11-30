@@ -115,4 +115,147 @@ final class NestGuardCoreTests: XCTestCase {
             XCTAssertEqual(err as? PairingQRParseError, .unrecognizedFormat)
         }
     }
+
+    private func hexToData(_ hex: String) -> Data {
+        var out = Data()
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2)
+            out.append(UInt8(hex[idx..<next], radix: 16)!)
+            idx = next
+        }
+        return out
+    }
+
+    private func dataToHex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func testAES128ECBAndWeaveCTRAndHKDFVectors() throws {
+        let key = hexToData("000102030405060708090a0b0c0d0e0f")
+        let pt = hexToData("00112233445566778899aabbccddeeff")
+        let expected = hexToData("69c4e0d86a7b0430d8cdb78070b4c55a")
+        XCTAssertEqual(try WeavePASECrypto.aes128ECBBlock(key16: key, block16: pt), expected)
+
+        let msg = Data("hello nest guard!".utf8)
+        let ct = try WeavePASECrypto.weaveAES128CTR(key16: key, srcNode: 0x99, msgID: 101, data: msg)
+        XCTAssertEqual(dataToHex(ct), "b6c2ec24303521cb3fe2c17e94f20c8ba4")
+        XCTAssertEqual(try WeavePASECrypto.weaveAES128CTR(key16: key, srcNode: 0x99, msgID: 101, data: ct), msg)
+
+        let hkdf = WeavePASECrypto.hkdfSHA1(salt: Data("salt1234".utf8), ikm: Data("ikm-secret".utf8), length: 56)
+        XCTAssertEqual(
+            dataToHex(hkdf),
+            "00f5c3558236de5c355305eb41828c79263f084559eb30a26bead5e076ef01f757a9e13c17c6276038ee0ab0ddde81e0ff1845d11c32a2e0"
+        )
+        XCTAssertEqual(dataToHex(WeavePASECrypto.bignumSHA1(.zero)), "1489f923c4dca729178b3e3233458550d8dddf29")
+        XCTAssertEqual(dataToHex(WeavePASECrypto.bignumSHA1(WeavePASECrypto.G)), "c6ad43795b9f84f09d574419cd12741003362972")
+        XCTAssertEqual(
+            WeavePASECrypto.jpakeZKPHash(
+                zkpg: WeavePASECrypto.G,
+                gr: WeaveBigUInt(0x123456),
+                gx: WeaveBigUInt(0xABCDEF),
+                name: "I,0000000000000099"
+            ),
+            WeaveBigUInt(hex: "e25e5c3c01687e9f4f806936e344593d5dfbc4f8")!
+        )
+    }
+
+    func testJPAKEZKPAndKeyAgreementRoundtrip() throws {
+        let p = WeavePASECrypto.P
+        let q = WeavePASECrypto.Q
+        let g = WeavePASECrypto.G
+        XCTAssertEqual(g.modPow(exponent: q, modulus: p), .one)
+
+        let xa = WeaveBigUInt.randomBelow(q)
+        let xb = WeaveBigUInt.one + WeaveBigUInt.randomBelow(q - .one)
+        let xc = WeaveBigUInt.randomBelow(q)
+        let xd = WeaveBigUInt.one + WeaveBigUInt.randomBelow(q - .one)
+
+        let initCtx = "I,0000000000000099,18B4300000000001,2001,1,1,T,235A0001,00"
+        let respCtx = "R,18B4300000000001,0000000000000099,2001,1,1,T,235A0001,00"
+
+        let zA = WeavePASECrypto.jpakeGenZKP(x: xa, zkpg: g, name: initCtx)
+        let zB = WeavePASECrypto.jpakeGenZKP(x: xb, zkpg: g, name: initCtx)
+        let zC = WeavePASECrypto.jpakeGenZKP(x: xc, zkpg: g, name: respCtx)
+        let zD = WeavePASECrypto.jpakeGenZKP(x: xd, zkpg: g, name: respCtx)
+
+        XCTAssertTrue(WeavePASECrypto.jpakeVerifyZKP(gx: zA.gx, gr: zA.gr, b: zA.b, zkpg: g, peerName: initCtx))
+        XCTAssertTrue(WeavePASECrypto.jpakeVerifyZKP(gx: zC.gx, gr: zC.gr, b: zC.b, zkpg: g, peerName: respCtx))
+        XCTAssertFalse(WeavePASECrypto.jpakeVerifyZKP(gx: zA.gx, gr: zA.gr, b: zA.b, zkpg: g, peerName: respCtx))
+
+        let secret = WeaveBigUInt(bigEndianData: Data("ABC123".utf8))
+        let baseInit = zA.gx.modMul(zC.gx, modulus: p).modMul(zD.gx, modulus: p)
+        let baseResp = zC.gx.modMul(zA.gx, modulus: p).modMul(zB.gx, modulus: p)
+
+        let zInit = WeavePASECrypto.jpakeGenZKP(x: (xb * secret) % q, zkpg: baseInit, name: initCtx)
+        let zResp = WeavePASECrypto.jpakeGenZKP(x: (xd * secret) % q, zkpg: baseResp, name: respCtx)
+
+        let sharedInit = zResp.gx.modMul(zD.gx.modPow(exponent: xb, modulus: p).modPow(exponent: q - secret, modulus: p), modulus: p).modPow(exponent: xb, modulus: p)
+        let sharedResp = zInit.gx.modMul(zB.gx.modPow(exponent: xd, modulus: p).modPow(exponent: q - secret, modulus: p), modulus: p).modPow(exponent: xd, modulus: p)
+        XCTAssertEqual(sharedInit, sharedResp)
+    }
+
+    func testWoBLEFramerFEAFWeaveSessionAndWiFiTLV() throws {
+        // FEAF advertisement parsing
+        let rawFeaf = hexToData("100100025a230c00010000000030b41800")
+        let info = WeaveProtocolHelpers.parseFEAFGuardInfo(rawFeaf)
+        XCTAssertNotNil(info)
+        XCTAssertEqual(info?.nodeID, 0x18B4300000000001)
+        XCTAssertEqual(info?.nodeIDHex, "18b4300000000001")
+        XCTAssertEqual(info?.statusFlags, 0)
+        XCTAssertNil(WeaveProtocolHelpers.parseFEAFGuardInfo(hexToData("1303c36369f920265ed7e97378cc3590cba50189")))
+
+        // WoBLE fragment & reassemble
+        let tx = WoBLEFramer(maxFrag: 24)
+        let rx = WoBLEFramer(maxFrag: 24)
+        let hs = rx.handleRxPacket(Data([0x6E, 0x6C, 0x03, 0xF7, 0x00, 0x06]))
+        XCTAssertEqual(hs.event, .ready)
+        XCTAssertTrue(rx.ready)
+
+        let payload = Data((0..<60).map { UInt8($0) })
+        let frags = tx.encodeWeaveFrame(payload)
+        XCTAssertGreaterThan(frags.count, 2)
+        var assembled: Data?
+        for (idx, item) in frags.enumerated() {
+            let res = rx.handleRxPacket(item.packet)
+            if idx < frags.count - 1 {
+                XCTAssertEqual(res.event, .frag)
+                XCTAssertTrue(res.needsImmediateAck)
+            } else {
+                XCTAssertEqual(res.event, .frame)
+                assembled = res.payload
+            }
+        }
+        XCTAssertEqual(assembled, payload)
+
+        // WeaveSession encrypt/decrypt roundtrip
+        let client = WeaveSession(localNode: 0x99, peerNode: 0x18B4300000000001, sessionKeyID: 0x2001)
+        let guardSess = WeaveSession(localNode: 0x18B4300000000001, peerNode: 0x99, sessionKeyID: 0x2001)
+        let dk = Data(repeating: 0x11, count: 16)
+        let ik = Data(repeating: 0x22, count: 20)
+        client.dataKey = dk; guardSess.dataKey = dk
+        client.integrityKey = ik; guardSess.integrityKey = ik
+
+        let frame = try client.encodeEncrypted(profile: 0x00000003, messageType: 14, payload: Data("test-payload".utf8), eid: 0x1005)
+        let decoded = try guardSess.decodeAuthenticated(frame, expectedEID: 0x1005)
+        XCTAssertTrue(decoded.micOk)
+        XCTAssertEqual(decoded.prof, 0x00000003)
+        XCTAssertEqual(decoded.mtype, 14)
+        XCTAssertEqual(decoded.body, Data("test-payload".utf8))
+
+        // Wi-Fi TLV & IdentifyResponse parser
+        let tlv = try WeaveProtocolHelpers.buildWiFiNetworkInfo(ssid: "HomeWiFi", password: "supersecretpass")
+        XCTAssertEqual(
+            dataToHex(tlv),
+            "d5000003002000c400000300220001cc00000300400008486f6d6557694669c400000300410002c400000300420001c400000300430004d00000030044000f73757065727365637265747061737318"
+        )
+        XCTAssertThrowsError(try WeaveProtocolHelpers.buildWiFiNetworkInfo(ssid: "HomeWiFi", password: "short"))
+
+        var ident = hexToData("d500000e000100")
+        ident.append(contentsOf: [0x27, 11])
+        var fid: UInt64 = UInt64(0x0011223344556677).littleEndian
+        withUnsafeBytes(of: &fid) { ident.append(contentsOf: $0) }
+        ident.append(0x18)
+        XCTAssertEqual(try WeaveProtocolHelpers.parseIdentifyFabricID(ident), 0x0011223344556677)
+    }
 }

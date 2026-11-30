@@ -78,6 +78,7 @@ import com.osahum.nestguard.ui.components.NestGuardDial
 import com.osahum.nestguard.ui.components.NestInsetDivider
 import com.osahum.nestguard.ui.components.NestListRow
 import com.osahum.nestguard.ui.components.NestPrimaryButton
+import com.osahum.nestguard.ui.components.NestSecondaryButton
 import com.osahum.nestguard.ui.components.NestSectionHeader
 import com.osahum.nestguard.ui.components.NestSegmentedControl
 import com.osahum.nestguard.ui.components.NestStatusPill
@@ -110,6 +111,7 @@ fun GuardHomeScreen(
     onSelectMode: (ArmMode) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenGuardWifiSetup: () -> Unit = {},
     onScanPairingQr: (PairingQrPayload) -> Unit = {},
     onOpenAlarmScreen: () -> Unit,
     onOpenHealthAlerts: () -> Unit = {},
@@ -424,6 +426,11 @@ fun GuardHomeScreen(
                             NestPrimaryButton(
                                 text = "Scan server QR code",
                                 onClick = launchQrScanner,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            NestSecondaryButton(
+                                text = "Put factory-reset Guard on Wi-Fi (Bluetooth)",
+                                onClick = onOpenGuardWifiSetup,
                             )
                             Spacer(Modifier.height(6.dp))
                             NestTextAction(

@@ -67,6 +67,7 @@ import com.osahum.nestguard.ui.screens.AlarmOptionsScreen
 import com.osahum.nestguard.ui.screens.DetectDeviceScreen
 import com.osahum.nestguard.ui.screens.GuardDeviceScreen
 import com.osahum.nestguard.ui.screens.GuardHomeScreen
+import com.osahum.nestguard.ui.screens.GuardWifiSetupScreen
 import com.osahum.nestguard.ui.screens.HistoryScreen
 import com.osahum.nestguard.ui.screens.PasscodesScreen
 import com.osahum.nestguard.ui.screens.SettingsScreen
@@ -80,7 +81,7 @@ enum class GuardTab(val label: String, val icon: ImageVector, val selectedIcon: 
     SETTINGS("Settings", Icons.Outlined.Settings, Icons.Rounded.Settings),
 }
 
-enum class GuardSubScreen { NONE, ALARM_OPTIONS, GUARD_DEVICE, DETECT_DEVICE, ADD_DETECT, ADD_TAG }
+enum class GuardSubScreen { NONE, ALARM_OPTIONS, GUARD_DEVICE, DETECT_DEVICE, ADD_DETECT, ADD_TAG, GUARD_WIFI_SETUP }
 
 private data class Destination(val tab: GuardTab, val sub: GuardSubScreen)
 
@@ -295,6 +296,20 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
                 modifier = contentModifier,
             )
 
+            GuardSubScreen.GUARD_WIFI_SETUP -> GuardWifiSetupScreen(
+                onBack = { subScreen = GuardSubScreen.NONE },
+                onScanPairingQr = { payload ->
+                    vm.saveConnection(
+                        state.config.copy(
+                            baseUrl = payload.baseUrl,
+                            apiToken = payload.apiToken,
+                            homeName = payload.homeName.ifBlank { state.config.homeName },
+                        ),
+                    )
+                },
+                modifier = contentModifier,
+            )
+
             GuardSubScreen.NONE -> when (dest.tab) {
                 GuardTab.GUARD -> {
                     val homeRecentEvents = remember(state.history) {
@@ -320,6 +335,7 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
                             vm.onTabSelected(GuardTab.HISTORY.label)
                         },
                     onOpenSettings = { currentTab = GuardTab.SETTINGS },
+                    onOpenGuardWifiSetup = { subScreen = GuardSubScreen.GUARD_WIFI_SETUP },
                     onScanPairingQr = { payload ->
                         vm.saveConnection(
                             state.config.copy(
@@ -416,6 +432,7 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
                         vm.clearTagScan()
                         subScreen = GuardSubScreen.ADD_TAG
                     },
+                    onOpenGuardWifiSetup = { subScreen = GuardSubScreen.GUARD_WIFI_SETUP },
                     modifier = contentModifier,
                 )
             }

@@ -44,3 +44,6 @@ android/app/build/
 .idea/
 .vscode/
 *.swp
+
+# Easy install (docker-compose.yml) runtime data
+/data/

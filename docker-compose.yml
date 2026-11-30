@@ -1,0 +1,105 @@
+# Nest Secure Resurrection — easy install (Docker Compose)
+#
+#   docker compose up -d        then open  http://<this-server>:8420  in a browser
+#
+# The stack starts unconfigured. The Setup Portal on port 8420 finds your Guard,
+# reads its IDs, starts the services and pairs it — no terminal prompts.
+# `install.sh` wraps this file (installs Docker if needed, prints the portal link).
+#
+# One address, three ports: the Guard reaches Directory, Gateway and Pairing on
+# 11095, 11096 and 11097 of this machine, so no extra LAN addresses are needed.
+#
+# Optional settings go in a `.env` file next to this one:
+#   NSR_HOST_IP=192.168.1.50   this machine's LAN address (pre-fills the portal)
+#   NSR_DATA_PATH=./data       where keys, pairing and history are kept
+#   NSR_API_PORT=8420          portal / phone-app port on this machine
+#   NSR_API_BIND=0.0.0.0       set 127.0.0.1 when a reverse proxy sits in front
+#   NSR_IMAGE=...              image to run (default: the published release image)
+#   NSR_SSE_KEEPALIVE_SEC=50   SSE heartbeat interval in seconds (15–120)
+#   NSR_HOMEKIT_ENABLED=0      set 1 with docker-compose.homekit.yml for Apple HomeKit
+#   NSR_HOMEKIT_PORT=51826     HAP bridge TCP port (when HomeKit is enabled)
+#   NSR_HOMEKIT_NAME=...       Apple Home bridge display name
+#   NSR_HOMEKIT_ALLOW_DISARM=1 set 0 to block disarming from Apple Home / Siri
+#   NSR_HOMEKIT_BIND=          optional LAN IPv4 to bind mDNS/HAP (auto-detected if empty)
+#
+# To enable the local Apple HomeKit Bridge on Linux, add the HomeKit overlay:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.homekit.yml   (in `.env`)
+#   or: docker compose -f docker-compose.yml -f docker-compose.homekit.yml up -d
+
+name: nest-secure
+
+x-service: &service
+  image: ${NSR_IMAGE:-ghcr.io/osahum/nest-secure-resurrection:latest}
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "2m"
+      max-file: "3"
+
+services:
+  directory:
+    <<: *service
+    entrypoint: ["python3", "/opt/nest-guard-enrollment/owner-service-v2/nsr_role_runner.py", "--role", "directory"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_DIRECTORY_PORT:-11095}:11095/tcp"
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_DIRECTORY_PORT:-11095}:11095/udp"
+    volumes:
+      - ${NSR_DATA_PATH:-./data}/owner-service-v2/directory:/var/lib/nest-guard-controller/owner-service-v2/directory:ro,z
+
+  pairing:
+    <<: *service
+    entrypoint: ["python3", "/opt/nest-guard-enrollment/owner-service-v2/nsr_role_runner.py", "--role", "pairing"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    ports:
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_PAIRING_PORT:-11097}:11095/tcp"
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_PAIRING_PORT:-11097}:11095/udp"
+    volumes:
+      - ${NSR_DATA_PATH:-./data}/owner-service-v2/pairing:/var/lib/nest-guard-controller/owner-service-v2/pairing:ro,z
+      - ${NSR_DATA_PATH:-./data}/owner-service-v2/accounts:/var/lib/nest-guard-controller/owner-service-v2/accounts:z
+
+  # Gateway (Weave tunnel) plus the REST API and Setup Portal. They share one
+  # container because Nest Detect pairing must run inside the tunnel's network.
+  app:
+    <<: *service
+    entrypoint: ["python3", "/opt/nest-guard-enrollment/owner-service-v2/nsr_role_runner.py", "--role", "gateway", "--with-api"]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, DAC_OVERRIDE, FOWNER]
+    devices:
+      - /dev/net/tun
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "0"
+      net.ipv6.conf.all.accept_dad: "0"
+      net.ipv6.conf.default.accept_dad: "0"
+    environment:
+      NSR_RUNTIME: compose
+      NSR_HOST_IP: ${NSR_HOST_IP:-}
+      NSR_DIRECTORY_PORT: ${NSR_DIRECTORY_PORT:-11095}
+      NSR_GATEWAY_PORT: ${NSR_GATEWAY_PORT:-11096}
+      NSR_PAIRING_PORT: ${NSR_PAIRING_PORT:-11097}
+      NSR_ALLOWED_PEER_IDS: ${NSR_ALLOWED_PEER_IDS:-}
+      NSR_GHOME_ENABLED: ${NSR_GHOME_ENABLED:-0}
+      NSR_HOMEKIT_ENABLED: ${NSR_HOMEKIT_ENABLED:-0}
+      NSR_HOMEKIT_PORT: ${NSR_HOMEKIT_PORT:-51826}
+      NSR_HOMEKIT_NAME: ${NSR_HOMEKIT_NAME:-Nest Secure Bridge}
+      NSR_HOMEKIT_ALLOW_DISARM: ${NSR_HOMEKIT_ALLOW_DISARM:-1}
+      NSR_HOMEKIT_BIND: ${NSR_HOMEKIT_BIND:-}
+      NSR_HOMEKIT_PIN: ${NSR_HOMEKIT_PIN:-}
+      NSR_SSE_KEEPALIVE_SEC: ${NSR_SSE_KEEPALIVE_SEC:-50}
+    ports:
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_GATEWAY_PORT:-11096}:11095/tcp"
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_GATEWAY_PORT:-11096}:11095/udp"
+      - "${NSR_API_BIND:-0.0.0.0}:${NSR_API_PORT:-8420}:8420/tcp"
+    volumes:
+      - ${NSR_DATA_PATH:-./data}:/var/lib/nest-guard-controller:z
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os, urllib.request; p = os.environ.get('NSR_API_LISTEN_PORT') or '8420'; urllib.request.urlopen(f'http://127.0.0.1:{p}/api/v1/health', timeout=4)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 20s

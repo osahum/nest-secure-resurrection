@@ -1,0 +1,50 @@
+# Nest Secure Resurrection — Apple HomeKit overlay (Docker Compose v2.24+)
+#
+# Enables the local Apple HomeKit (HAP) bridge inside `app` and places `app` on
+# the host network so iPhones/iPads on your LAN can discover `_hap._tcp` via
+# multicast mDNS (UDP 5353) and connect to HAP (TCP 51826).
+#
+# Enable permanently in `.env` (written automatically by `install.sh` when you opt in):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.homekit.yml
+#   NSR_HOMEKIT_ENABLED=1
+#   NSR_DIRECTORY_PORT=11096
+#   NSR_GATEWAY_PORT=11095
+#
+# Or pass explicitly on the command line:
+#   docker compose -f docker-compose.yml -f docker-compose.homekit.yml up -d
+#
+# How ports and service probes work in host network mode:
+# - OpenWeave `owner-service-v2` always binds port 11095 inside its network namespace.
+# - Because `app` uses `network_mode: host`, `gateway` binds host port 11095 directly,
+#   so `directory` publishes host port 11096 (`NSR_DIRECTORY_PORT`) and `pairing` stays
+#   on 11097 (`NSR_PAIRING_PORT`). All three still fall within 11095–11097 (TCP & UDP).
+# - Because a host-networked container cannot resolve Docker Compose's internal
+#   `directory` / `pairing` DNS names, `NSR_PROBE_DIRECTORY` and `NSR_PROBE_PAIRING`
+#   point at `127.0.0.1:<port>` (or `${NSR_BIND_IP}:<port>` if pinned) alongside
+#   `NSR_NETWORK_MODE=host`.
+# - Allow TCP 51826 (HAP) and UDP 5353 (mDNS) through your LAN firewall in addition
+#   to 11095–11097 (TCP/UDP) and 8420 (TCP).
+# - Linux only: Docker Desktop on macOS/Windows does not bridge host LAN mDNS into
+#   `network_mode: host`.
+
+services:
+  directory:
+    ports: !override
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_DIRECTORY_PORT:-11096}:11095/tcp"
+      - "${NSR_BIND_IP:-0.0.0.0}:${NSR_DIRECTORY_PORT:-11096}:11095/udp"
+
+  app:
+    network_mode: host
+    ports: !reset []
+    sysctls: !reset {}
+    environment:
+      NSR_NETWORK_MODE: host
+      NSR_HOMEKIT_ENABLED: "1"
+      NSR_DIRECTORY_PORT: ${NSR_DIRECTORY_PORT:-11096}
+      NSR_GATEWAY_PORT: "11095"
+      NSR_PAIRING_PORT: ${NSR_PAIRING_PORT:-11097}
+      NSR_API_LISTEN_HOST: ${NSR_API_BIND:-0.0.0.0}
+      NSR_API_LISTEN_PORT: ${NSR_API_PORT:-8420}
+      NSR_PROBE_DIRECTORY: "${NSR_BIND_IP:-127.0.0.1}:${NSR_DIRECTORY_PORT:-11096}"
+      NSR_PROBE_PAIRING: "${NSR_BIND_IP:-127.0.0.1}:${NSR_PAIRING_PORT:-11097}"
+      NSR_PROBE_GATEWAY: "127.0.0.1:11095"

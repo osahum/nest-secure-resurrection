@@ -93,7 +93,7 @@ COPY owner-service/*.py /opt/nest-guard-enrollment/owner-service-v2/
 RUN ln -s /usr/local/bin/owner-service-v2 /opt/nest-guard-enrollment/owner-service-v2/owner-service-v2 \
     && ln -s /opt/openweave-python/openweave /opt/nest-guard-enrollment/openweave \
     && echo "/opt/openweave-python" > /usr/lib/python3/dist-packages/openweave.pth \
-    && python3 -c "from openweave import WeaveDeviceMgr, WeaveTLV, WdmClient; assert hasattr(WeaveDeviceMgr.WeaveDeviceManager, 'ConnectDirectWithAccessToken')"
+    && python3 -c "import ctypes, os; from openweave import WeaveDeviceMgr, WeaveTLV, WdmClient; assert any(hasattr(c.cell_contents, 'ConnectDirectWithAccessToken') for c in (WeaveDeviceMgr.WeaveDeviceManager.__closure__ or ())); lib = ctypes.CDLL(os.path.join(os.path.dirname(WeaveDeviceMgr.__file__), '_WeaveDeviceMgr.so')); assert hasattr(lib, 'nl_Weave_DeviceManager_ConnectDirect_AccessToken')"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 # Classic install (setup.sh) runs the service binary directly; Compose overrides this with nsr_role_runner.py.

@@ -417,21 +417,31 @@ def reconstruct_guard_state(
     stale_threshold_s: float = STALE_THRESHOLD_SECONDS,
 ) -> dict[str, Any]:
     """Reconstruct verified Nest Guard state from a gateway WDM state snapshot."""
-    packets: list[dict[str, Any]] = []
-    packets.extend(snapshot.get("initial_notifys") or [])
-    packets.extend(snapshot.get("recent_deltas") or [])
-    packets.sort(key=lambda pkt: int(pkt.get("seq", 0)))
+    by_seq: dict[int, tuple[dict[str, Any], bool]] = {}
+    for pkt in snapshot.get("initial_notifys") or []:
+        if isinstance(pkt, dict) and pkt.get("hex"):
+            by_seq[int(pkt.get("seq", 0))] = (pkt, True)
+    for pkt in snapshot.get("latest_trait_packets") or []:
+        if isinstance(pkt, dict) and pkt.get("hex"):
+            seq = int(pkt.get("seq", 0))
+            if seq not in by_seq:
+                by_seq[seq] = (pkt, False)
+    for pkt in snapshot.get("recent_deltas") or []:
+        if isinstance(pkt, dict) and pkt.get("hex"):
+            by_seq[int(pkt.get("seq", 0))] = (pkt, True)
 
     traits: dict[str, dict[str, Any]] = {}
     events: list[Any] = []
-    for pkt in packets:
+    for seq in sorted(by_seq.keys()):
+        pkt, include_events = by_seq[seq]
         raw_hex = pkt.get("hex")
         if not raw_hex:
             continue
         parsed = parse_wdm_notification(raw_hex)
         for elem in parsed["data_elements"]:
             _apply_data_element(traits, elem)
-        events.extend(parsed["events"])
+        if include_events:
+            events.extend(parsed["events"])
 
     fresh, age_s = _is_subscription_fresh(snapshot, now=now, stale_threshold_s=stale_threshold_s)
 
@@ -681,17 +691,20 @@ def write_guard_settings(
         for name in _APP_KEY_NAMES
     }
 
-    payload: dict[str, Any] = {
-        "pin": validated_pin,
-        "user_id": user_id,
-        "timezone_name": timezone_name,
-        "utc_offset_minutes": int(utc_offset_minutes),
-        "app_configuration_complete": bool(app_configuration_complete),
-        "device_ready": bool(device_ready),
-        **app_keys,
-        "version": version,
-        "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
+    payload: dict[str, Any] = dict(existing)
+    payload.update(
+        {
+            "pin": validated_pin,
+            "user_id": user_id,
+            "timezone_name": timezone_name,
+            "utc_offset_minutes": int(utc_offset_minutes),
+            "app_configuration_complete": bool(app_configuration_complete),
+            "device_ready": bool(device_ready),
+            **app_keys,
+            "version": version,
+            "updated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+    )
     if resolved_fabric_secret is not None:
         payload["fabric_secret_hex"] = resolved_fabric_secret
     settings_file.parent.mkdir(parents=True, exist_ok=True)
@@ -718,12 +731,78 @@ def write_guard_settings(
     }
 
 
+def merge_fabric_secret(
+    settings_file: Path = DEFAULT_SETTINGS_FILE,
+    *,
+    fabric_secret_hex: str,
+) -> dict[str, Any]:
+    """Safely merge `fabric_secret_hex` into guard-settings.json without wiping users, detects, or options."""
+    cleaned_fs = fabric_secret_hex.strip().lower()
+    if not _is_hex_len(cleaned_fs, 36):
+        raise ValueError("fabric_secret_hex must be 72 hex characters (36 bytes)")
+
+    existing: dict[str, Any] = {}
+    version = 1
+    if settings_file.exists():
+        loaded = json.loads(settings_file.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            existing = loaded
+            if isinstance(loaded.get("version"), int):
+                version = loaded["version"] + 1
+
+    app_keys = {
+        name: existing[name] if _is_hex_len(existing.get(name), 32) else os.urandom(32).hex()
+        for name in _APP_KEY_NAMES
+    }
+
+    payload: dict[str, Any] = dict(existing)
+    payload.update(app_keys)
+    payload["fabric_secret_hex"] = cleaned_fs
+    payload["version"] = version
+    payload["updated_at_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    settings_file.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = settings_file.with_suffix(settings_file.suffix + ".tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=2) + "\n")
+    finally:
+        if tmp_path.exists():
+            os.chmod(tmp_path, 0o600)
+    os.replace(tmp_path, settings_file)
+    return {
+        "status": "saved",
+        "settings_file": str(settings_file),
+        "version": version,
+        "app_keys_configured": True,
+        "fabric_secret_configured": True,
+    }
+
+
+def _import_weave_device_mgr():
+    """Import only WeaveDeviceMgr (avoids pulling in WdmClient/WeaveTLV when unneeded)."""
+    if OPENWEAVE_PARENT not in sys.path:
+        sys.path.insert(0, OPENWEAVE_PARENT)
+    from openweave import WeaveDeviceMgr  # type: ignore
+
+    return WeaveDeviceMgr
+
+
 def _openweave_imports():
     if OPENWEAVE_PARENT not in sys.path:
         sys.path.insert(0, OPENWEAVE_PARENT)
     from openweave import ResourceIdentifier, WdmClient, WeaveDeviceMgr  # type: ignore
 
     return ResourceIdentifier, WdmClient, WeaveDeviceMgr
+
+
+def _connect_device_with_access_token(dev_mgr: Any, node_id: int, device_addr: str, token_bytes: bytes) -> None:
+    """Connect directly over TCP with CASE AccessToken when supported (avoids UDP 11095 clash)."""
+    if hasattr(dev_mgr, "ConnectDirectWithAccessToken"):
+        dev_mgr.ConnectDirectWithAccessToken(node_id, deviceAddr=device_addr, accessToken=token_bytes)
+    else:
+        dev_mgr.ConnectDevice(node_id, deviceAddr=device_addr, accessToken=token_bytes)
 
 
 def wake_guard(addr: str, port: int = 11095, timeout_s: float = 25.0) -> None:
@@ -741,11 +820,11 @@ def wake_guard(addr: str, port: int = 11095, timeout_s: float = 25.0) -> None:
 
 
 def connect_with_access_token(node_id: int, device_addr: str, access_token_path: Path):
-    _, _, WeaveDeviceMgr = _openweave_imports()
+    WeaveDeviceMgr = _import_weave_device_mgr()
     wake_guard(device_addr)
     token_bytes = access_token_path.read_bytes()
     dev_mgr = WeaveDeviceMgr.WeaveDeviceManager()
-    dev_mgr.ConnectDirectWithAccessToken(node_id, deviceAddr=device_addr, accessToken=token_bytes)
+    _connect_device_with_access_token(dev_mgr, node_id, device_addr, token_bytes)
     return dev_mgr
 
 
@@ -769,7 +848,7 @@ def unregister_service(
     access_token_path: Path | None,
     use_setup_code: bool,
 ) -> None:
-    _, _, WeaveDeviceMgr = _openweave_imports()
+    WeaveDeviceMgr = _import_weave_device_mgr()
     dev_mgr = WeaveDeviceMgr.WeaveDeviceManager()
     try:
         if use_setup_code:
@@ -778,7 +857,7 @@ def unregister_service(
         else:
             if access_token_path is None:
                 raise ValueError("--access-token is required unless --setup-code is used")
-            dev_mgr.ConnectDirectWithAccessToken(node_id, deviceAddr=device_addr, accessToken=access_token_path.read_bytes())
+            _connect_device_with_access_token(dev_mgr, node_id, device_addr, access_token_path.read_bytes())
         dev_mgr.UnregisterService(service_id)
     finally:
         dev_mgr.Close()
@@ -853,22 +932,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(summary, indent=2))
         return 0
     if args.cmd == "sync-fabric-secret":
-        if not args.settings_file.exists():
-            raise SystemExit(f"Settings file does not exist: {args.settings_file}; run set-pin first")
-        existing = json.loads(args.settings_file.read_text(encoding="utf-8"))
-        if not isinstance(existing, dict) or not existing.get("pin"):
-            raise SystemExit("Existing settings file must contain a configured PIN; run set-pin first")
         secret_hex = fetch_fabric_secret_hex(args.node_id, args.device_addr, args.access_token)
-        summary = write_guard_settings(
-            args.settings_file,
-            pin=str(existing["pin"]),
-            timezone_name=str(existing.get("timezone_name", "UTC")),
-            utc_offset_minutes=int(existing.get("utc_offset_minutes", 180)),
-            app_configuration_complete=bool(existing.get("app_configuration_complete", True)),
-            device_ready=bool(existing.get("device_ready", True)),
-            user_id=str(existing.get("user_id", "18b4300000000001")),
-            fabric_secret_hex=secret_hex,
-        )
+        summary = merge_fabric_secret(args.settings_file, fabric_secret_hex=secret_hex)
         print(json.dumps(summary, indent=2))
         return 0
     if args.cmd in ("arm", "disarm"):

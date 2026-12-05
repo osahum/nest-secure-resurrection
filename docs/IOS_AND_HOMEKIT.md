@@ -41,13 +41,13 @@ Unlike Android `.apk` files, Apple does not allow installing unsigned `.ipa` fil
 
 ### Option 1 — SideStore (Easiest Long-Term Free Install — No PC Needed After Setup!)
 
-**SideStore** lets you install the pre-built `NestSecureResurrection-v1.1.1.ipa` using your free Apple ID and automatically refreshes the 7-day signature right on your iPhone over Wi-Fi (no computer required after first-time setup).
+**SideStore** lets you install the pre-built `NestSecureResurrection-v1.1.2.ipa` using your free Apple ID and automatically refreshes the 7-day signature right on your iPhone over Wi-Fi (no computer required after first-time setup).
 
-1. **Download `NestSecureResurrection-v1.1.1.ipa`:**
+1. **Download `NestSecureResurrection-v1.1.2.ipa`:**
    - Grab the latest `.ipa` from the **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** page (or from the **Actions → Build iOS App & Core Tests** artifacts tab).
 2. **Install SideStore once** following the official quickstart at [sidestore.io](https://sidestore.io/) (takes ~5 minutes on Windows, macOS, or Linux).
 3. **Install Nest Guard on iPhone:**
-   - Open `NestSecureResurrection-v1.1.1.ipa` in Safari/Files on your iPhone and share it to **SideStore** (or open SideStore → **My Apps** → **`+`** → pick the `.ipa`).
+   - Open `NestSecureResurrection-v1.1.2.ipa` in Safari/Files on your iPhone and share it to **SideStore** (or open SideStore → **My Apps** → **`+`** → pick the `.ipa`).
    - Sign in with your free Apple ID when prompted.
 4. **Trust the developer certificate on iPhone:**
    - Open iPhone **Settings → General → VPN & Device Management → Developer App** → tap your Apple ID → **Trust**.
@@ -63,9 +63,9 @@ Unlike Android `.apk` files, Apple does not allow installing unsigned `.ipa` fil
 
 ### Option 2 — Sideloadly (Fastest 2-Minute Drag-and-Drop on Mac or Windows)
 
-1. Download `NestSecureResurrection-v1.1.1.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** (or GitHub Actions artifacts).
+1. Download `NestSecureResurrection-v1.1.2.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** (or GitHub Actions artifacts).
 2. Install **[Sideloadly](https://sideloadly.io/)** on Windows or macOS.
-3. Plug your iPhone in via USB, drag `NestSecureResurrection-v1.1.1.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
+3. Plug your iPhone in via USB, drag `NestSecureResurrection-v1.1.2.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
 4. On iPhone: **Settings → Privacy & Security → Developer Mode → On**, and **Settings → General → VPN & Device Management → Trust**.
 5. Optional: check **Enable Wi-Fi Sideloading** in Sideloadly so it auto-refreshes every 7 days over home Wi-Fi.
 

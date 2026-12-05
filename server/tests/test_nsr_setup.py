@@ -803,6 +803,9 @@ class DiagnosticsAndBleTests(unittest.TestCase):
                     name = req[0]
                     if name == "Identify":
                         cls.ident_calls += 1
+                        assert req[3] == struct.pack("<QIHH", 0xFFFFFFFFFFFFFFFF, 0, 0xFFFF, 0xFFFF), (
+                            f"IdentifyRequest must carry 16-byte OpenWeave criteria payload, got {req[3]!r}"
+                        )
                         return {"body": b"0" if cls.ident_calls == 1 else b"1"}
                     if name == "AddNetworkV2":
                         return {"body": struct.pack("<I", 7)}

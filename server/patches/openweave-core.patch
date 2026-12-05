@@ -31,11 +31,40 @@ index 40bae70d..1107d98b 100644
  
  exit:
      if (err != WEAVE_NO_ERROR)
+@@ -299,9 +309,19 @@ exit:
+ 
+ WEAVE_ERROR WeaveDeviceManager::ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const uint8_t *accessToken, uint32_t accessTokenLen,
+         void* appReqState, CompleteFunct onComplete, ErrorFunct onError)
++{
++    return ConnectDevice(deviceId, deviceAddr, accessToken, accessTokenLen, appReqState, onComplete, onError, false);
++}
++
++WEAVE_ERROR WeaveDeviceManager::ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const uint8_t *accessToken, uint32_t accessTokenLen,
++        void* appReqState, CompleteFunct onComplete, ErrorFunct onError, bool direct)
+ {
+     WEAVE_ERROR err = WEAVE_NO_ERROR;
+ 
++    if (direct && (!accessToken || accessTokenLen == 0 || deviceId == kNodeIdNotSpecified ||
++                   deviceId == kAnyNodeId || deviceAddr == IPAddress::Any || deviceAddr.IsMulticast()))
++        return WEAVE_ERROR_INVALID_ARGUMENT;
++
+     if ((mOpState != kOpState_Idle && mOpState != kOpState_RestartRemotePassiveRendezvous) ||
+         mConState != kConnectionState_NotConnected)
+         return WEAVE_ERROR_INCORRECT_STATE;
+@@ -330,7 +350,7 @@ WEAVE_ERROR WeaveDeviceManager::ConnectDevice(uint64_t deviceId, IPAddress devic
+     mConMonitorEnabled = false;
+ 
+     mOpState = kOpState_ConnectDevice;
+-    err = InitiateConnection();
++    err = direct ? StartConnectDevice(deviceId, deviceAddr) : InitiateConnection();
+ 
+ exit:
+     if (err != WEAVE_NO_ERROR)
 diff --git a/src/device-manager/WeaveDeviceManager.h b/src/device-manager/WeaveDeviceManager.h
 index 95d97e48..a934ddac 100644
 --- a/src/device-manager/WeaveDeviceManager.h
 +++ b/src/device-manager/WeaveDeviceManager.h
-@@ -123,6 +123,8 @@ public:
+@@ -123,6 +123,10 @@ public:
              void *appReqState, CompleteFunct onComplete, ErrorFunct onError);
      WEAVE_ERROR ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const char *pairingCode,
              void *appReqState, CompleteFunct onComplete, ErrorFunct onError);
@@ -43,12 +72,14 @@ index 95d97e48..a934ddac 100644
 +            void *appReqState, CompleteFunct onComplete, ErrorFunct onError, bool direct);
      WEAVE_ERROR ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const uint8_t *accessToken, uint32_t accessTokenLen,
              void *appReqState, CompleteFunct onComplete, ErrorFunct onError);
++    WEAVE_ERROR ConnectDevice(uint64_t deviceId, IPAddress deviceAddr, const uint8_t *accessToken, uint32_t accessTokenLen,
++            void *appReqState, CompleteFunct onComplete, ErrorFunct onError, bool direct);
      WEAVE_ERROR RendezvousDevice(const IdentifyDeviceCriteria &deviceCriteria,
 diff --git a/src/device-manager/python/WeaveDeviceManager-ScriptBinding.cpp b/src/device-manager/python/WeaveDeviceManager-ScriptBinding.cpp
 index 4db957f5..a5d39dd2 100644
 --- a/src/device-manager/python/WeaveDeviceManager-ScriptBinding.cpp
 +++ b/src/device-manager/python/WeaveDeviceManager-ScriptBinding.cpp
-@@ -169,6 +169,8 @@ extern "C" {
+@@ -169,7 +169,11 @@ extern "C" {
      NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_ConnectDevice_NoAuth(WeaveDeviceManager *devMgr, uint64_t deviceId, const char *deviceAddrStr, CompleteFunct onComplete, ErrorFunct onError);
      NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_ConnectDevice_PairingCode(WeaveDeviceManager *devMgr, uint64_t deviceId, const char *deviceAddrStr, const char *pairingCode,
              CompleteFunct onComplete, ErrorFunct onError);
@@ -56,8 +87,11 @@ index 4db957f5..a5d39dd2 100644
 +            CompleteFunct onComplete, ErrorFunct onError);
      NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_ConnectDevice_AccessToken(WeaveDeviceManager *devMgr, uint64_t deviceId, const char *deviceAddrStr, const uint8_t *accessToken, uint32_t accessTokenLen,
              CompleteFunct onComplete, ErrorFunct onError);
++    NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_ConnectDirect_AccessToken(WeaveDeviceManager *devMgr, uint64_t deviceId, const char *deviceAddrStr, const uint8_t *accessToken, uint32_t accessTokenLen,
++            CompleteFunct onComplete, ErrorFunct onError);
      NL_DLL_EXPORT WEAVE_ERROR nl_Weave_DeviceManager_RendezvousDevice_NoAuth(WeaveDeviceManager *devMgr, const IdentifyDeviceCriteria *deviceCriteria,
-@@ -308,6 +310,15 @@ exit:
+             CompleteFunct onComplete, ErrorFunct onError);
+@@ -308,6 +312,24 @@ exit:
      }
  }
  
@@ -70,6 +104,15 @@ index 4db957f5..a5d39dd2 100644
 +    return devMgr->ConnectDevice(deviceId, deviceAddr, pairingCode, NULL, onComplete, onError, true);
 +}
 +
++WEAVE_ERROR nl_Weave_DeviceManager_ConnectDirect_AccessToken(WeaveDeviceManager *devMgr, uint64_t deviceId,
++        const char *address, const uint8_t *accessToken, uint32_t accessTokenLen, CompleteFunct onComplete, ErrorFunct onError)
++{
++    IPAddress deviceAddr;
++    if (!address || !IPAddress::FromString(address, deviceAddr))
++        return WEAVE_ERROR_INVALID_ADDRESS;
++    return devMgr->ConnectDevice(deviceId, deviceAddr, accessToken, accessTokenLen, NULL, onComplete, onError, true);
++}
++
  WEAVE_ERROR nl_Weave_DeviceManager_NewDeviceManager(WeaveDeviceManager **outDevMgr)
  {
      WEAVE_ERROR err;
@@ -77,7 +120,7 @@ diff --git a/src/device-manager/python/openweave/WeaveDeviceMgr.py b/src/device-
 index 826d5127..325dcfee 100644
 --- a/src/device-manager/python/openweave/WeaveDeviceMgr.py
 +++ b/src/device-manager/python/openweave/WeaveDeviceMgr.py
-@@ -630,6 +630,15 @@ class WeaveDeviceManager(object):
+@@ -630,6 +630,24 @@ class WeaveDeviceManager(object):
                  lambda: self._dmLib.nl_Weave_DeviceManager_ConnectDevice_AccessToken(self.devMgr, deviceId, WeaveUtility.StringToCString(deviceAddr), WeaveUtility.ByteArrayToVoidPtr(accessToken), len(accessToken), self._weaveStack.cbHandleComplete, self._weaveStack.cbHandleError)
              )
  
@@ -90,10 +133,19 @@ index 826d5127..325dcfee 100644
 +                WeaveUtility.StringToCString(pairingCode), self._weaveStack.cbHandleComplete,
 +                self._weaveStack.cbHandleError))
 +
++    def ConnectDirectWithAccessToken(self, deviceId, deviceAddr, accessToken):
++        if not deviceAddr or not accessToken or '\x00' in deviceAddr:
++            raise ValueError("Direct CASE requires an address and an access token")
++        return self._weaveStack.CallAsync(
++            lambda: self._dmLib.nl_Weave_DeviceManager_ConnectDirect_AccessToken(
++                self.devMgr, deviceId, WeaveUtility.StringToCString(deviceAddr),
++                WeaveUtility.ByteArrayToVoidPtr(accessToken), len(accessToken),
++                self._weaveStack.cbHandleComplete, self._weaveStack.cbHandleError))
++
      def RendezvousDevice(self, pairingCode=None, accessToken=None,
                           targetFabricId=TargetFabricId_AnyFabric,
                           targetModes=TargetDeviceMode_Any,
-@@ -1124,6 +1133,8 @@ class WeaveDeviceManager(object):
+@@ -1124,9 +1142,13 @@ class WeaveDeviceManager(object):
  
              self._dmLib.nl_Weave_DeviceManager_ConnectDevice_PairingCode.argtypes = [ c_void_p, c_uint64, c_char_p, c_char_p, _CompleteFunct, _ErrorFunct ]
              self._dmLib.nl_Weave_DeviceManager_ConnectDevice_PairingCode.restype = c_uint32
@@ -102,6 +154,41 @@ index 826d5127..325dcfee 100644
  
              self._dmLib.nl_Weave_DeviceManager_ConnectDevice_AccessToken.argtypes = [ c_void_p, c_uint64, c_char_p, c_void_p, c_uint32, _CompleteFunct, _ErrorFunct ]
              self._dmLib.nl_Weave_DeviceManager_ConnectDevice_AccessToken.restype = c_uint32
++            self._dmLib.nl_Weave_DeviceManager_ConnectDirect_AccessToken.argtypes = self._dmLib.nl_Weave_DeviceManager_ConnectDevice_AccessToken.argtypes
++            self._dmLib.nl_Weave_DeviceManager_ConnectDirect_AccessToken.restype = c_uint32
+ 
+             self._dmLib.nl_Weave_DeviceManager_RendezvousDevice_NoAuth.argtypes = [ c_void_p, POINTER(_IdentifyDeviceCriteriaStruct), _CompleteFunct, _ErrorFunct ]
+             self._dmLib.nl_Weave_DeviceManager_RendezvousDevice_NoAuth.restype = c_uint32
+diff --git a/src/device-manager/python/openweave/WeaveTLV.py b/src/device-manager/python/openweave/WeaveTLV.py
+index 7f82a34e..2a7b4f10 100644
+--- a/src/device-manager/python/openweave/WeaveTLV.py
++++ b/src/device-manager/python/openweave/WeaveTLV.py
+@@ -29,7 +29,11 @@ from __future__ import print_function
+ 
+ import sys
+ import struct
+-from collections import Mapping, Sequence, OrderedDict
++from collections import OrderedDict
++try:
++    from collections.abc import Mapping, Sequence
++except ImportError:
++    from collections import Mapping, Sequence
+ 
+ 
+ TLVType_SignedInteger                   = 0x00
+diff --git a/src/lib/core/WeaveConfig.h b/src/lib/core/WeaveConfig.h
+index 00000000..11111111 100644
+--- a/src/lib/core/WeaveConfig.h
++++ b/src/lib/core/WeaveConfig.h
+@@ -2356,7 +2356,7 @@
+  *
+  */
+ #ifndef WEAVE_CONFIG_DEVICE_MGR_DEMAND_ENABLE_UDP
+-#define WEAVE_CONFIG_DEVICE_MGR_DEMAND_ENABLE_UDP     0
++#define WEAVE_CONFIG_DEVICE_MGR_DEMAND_ENABLE_UDP     1
+ #endif // WEAVE_CONFIG_DEVICE_MGR_DEMAND_ENABLE_UDP
+ 
+ /**
 diff --git a/src/lib/core/ExchangeContext.cpp b/src/lib/core/ExchangeContext.cpp
 index 08abd02a..b628d863 100644
 --- a/src/lib/core/ExchangeContext.cpp
@@ -549,6 +636,16 @@ index bb01fefb..14cd1c3d 100644
  private:
      WeaveTunnelServer(const WeaveTunnelServer&);   // not defined
  
+@@ -194,6 +196,9 @@ private:
+ 
+ 
+     static void HandleConnectionReceived(WeaveMessageLayer *msgLayer, WeaveConnection *con);
++    static void HandleTunnelAcceptError(WeaveMessageLayer *msgLayer, WEAVE_ERROR err);
++    bool HasRouteForConnection(const WeaveConnection *con) const;
++    void EvictConnection(WeaveConnection *con, const char *reason);
+ 
+     static void RecvdFromServiceTunEndPoint(TunEndPoint *tunEP, PacketBuffer *message);
+     static void HandleEchoRequestReceived(uint64_t nodeId, IPAddress nodeAddr, PacketBuffer *payload);
 diff --git a/src/test-apps/ToolCommon.cpp b/src/test-apps/ToolCommon.cpp
 index 31fefe3f..d23bc48c 100644
 --- a/src/test-apps/ToolCommon.cpp

@@ -38,8 +38,8 @@ If your Guard was previously tied to a retired Google/Nest cloud account and wil
 3. Release the button and wait for it to finish resetting (light ring pulses blue). *(Holding `5` only restarts Guard without resetting it.)*
 
 ### Option A — Zero-Terminal Bluetooth Wi-Fi Setup (Easiest)
-- **Android App (`NestSecureResurrection-v1.1.1.apk`):** Open the app → tap **Put factory-reset Guard on Wi-Fi (Bluetooth)** on the welcome screen or in **Settings** → scan, enter your 6-character Entry Key and home Wi-Fi credentials. It creates a local Fabric, joins Guard to Wi-Fi, and displays your `Node ID` and `Fabric ID`.
-- **iOS App (`NestSecureResurrection-v1.1.1.ipa`):** Open the app → tap **Put Guard on Wi-Fi (Bluetooth)** on the welcome screen or in **Settings** → scan and connect over CoreBluetooth.
+- **Android App (`NestSecureResurrection-v1.1.2.apk`):** Open the app → tap **Put factory-reset Guard on Wi-Fi (Bluetooth)** on the welcome screen or in **Settings** → scan, enter your 6-character Entry Key and home Wi-Fi credentials. It creates a local Fabric, joins Guard to Wi-Fi, and displays your `Node ID` and `Fabric ID`.
+- **iOS App (`NestSecureResurrection-v1.1.2.ipa`):** Open the app → tap **Put Guard on Wi-Fi (Bluetooth)** on the welcome screen or in **Settings** → scan and connect over CoreBluetooth.
 - **Browser Wizard (Chrome/Edge):** Inside Step 1 of the Web Setup Portal, click **My Guard is pulsing blue (not on Wi-Fi yet)**.
 
 ### Option B — Cross-Platform Python CLI (`guard_ble_provision.py`)
@@ -217,9 +217,9 @@ Or from the command line on your server (runs inside the gateway container's tun
 
 ## Step 6 — Install & Configure the Android or iOS App
 
-### Option A: Download Pre-Built v1.1.1 Releases (Android APK / iOS IPA)
-- **Android:** Download `NestSecureResurrection-v1.1.1.apk` from the **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** page and install it on your phone (enable *Install unknown apps* if prompted).
-- **iPhone / iPad:** Download `NestSecureResurrection-v1.1.1.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** and install it for free using **SideStore**, **Sideloadly**, or **AltStore** — or skip sideloading and pair directly with **Apple Home** using the built-in local HomeKit bridge. *(Heads-up: Apple requires signing sideloaded `.ipa` files with a free Apple ID, trusting the developer profile in **Settings → General → VPN & Device Management**, enabling **Developer Mode** under **Settings → Privacy & Security** with a quick reboot, and refreshing every 7 days on free Apple IDs.)* See **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md)** for full step-by-step instructions.
+### Option A: Download Pre-Built v1.1.2 Releases (Android APK / iOS IPA)
+- **Android:** Download `NestSecureResurrection-v1.1.2.apk` from the **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** page and install it on your phone (enable *Install unknown apps* if prompted).
+- **iPhone / iPad:** Download `NestSecureResurrection-v1.1.2.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** and install it for free using **SideStore**, **Sideloadly**, or **AltStore** — or skip sideloading and pair directly with **Apple Home** using the built-in local HomeKit bridge. *(Heads-up: Apple requires signing sideloaded `.ipa` files with a free Apple ID, trusting the developer profile in **Settings → General → VPN & Device Management**, enabling **Developer Mode** under **Settings → Privacy & Security** with a quick reboot, and refreshing every 7 days on free Apple IDs.)* See **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md)** for full step-by-step instructions.
 
 ### Option B: Build from Source (Android / iOS)
 - **Android** — requires **JDK 21** and the **Android SDK (API 36)**:

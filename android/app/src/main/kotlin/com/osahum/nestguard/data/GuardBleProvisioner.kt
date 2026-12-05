@@ -26,6 +26,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.math.BigInteger
@@ -53,6 +54,14 @@ object WoBleConstants {
 
     val HANDSHAKE_REQ: ByteArray = byteArrayOf(
         0x6E, 0x6C, 0x23, 0x00, 0x00, 0x00, 0xF7.toByte(), 0x00, 0x06,
+    )
+
+    /** OpenWeave IdentifyRequestMessage (16 bytes): fabric=Any, modes=Any, vendor=0xFFFF, product=0xFFFF. */
+    val IDENTIFY_REQ_PAYLOAD: ByteArray = byteArrayOf(
+        0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+        0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
+        0x00, 0x00, 0x00, 0x00,
+        0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
     )
 
     const val NEST_VENDOR_ID = 0x235A
@@ -631,6 +640,12 @@ data class WoBleRxResult(
     val needsImmediateAck: Boolean,
 )
 
+data class WoBleFragment(
+    val seq: Int,
+    val packet: ByteArray,
+    val consumed: Int,
+)
+
 /** Pure-Kotlin WoBLE (Weave over BLE / BTP) fragmenter, reassembler, and ACK tracker. */
 class WoBleFramer(var maxFrag: Int = 120) {
     var ready: Boolean = false
@@ -648,41 +663,66 @@ class WoBleFramer(var maxFrag: Int = 120) {
         private set
     var hasUnackedRx: Boolean = false
         private set
+    var rxUnacked: Int = 0
+        private set
 
-    fun encodeWeaveFrame(rawWeave: ByteArray): List<Pair<Int, ByteArray>> {
+    /** True when the peer's receive window is about to fill from unacknowledged ack-only packets. */
+    val shouldScheduleAckForAckOnly: Boolean
+        get() = hasUnackedRx && rxUnacked >= maxOf(remoteWin - 1, 1)
+
+    fun canSendNext(seq: Int = txSeq): Boolean {
+        val unacked = if (lastAckedTx < 0) {
+            seq + 1
+        } else {
+            (seq - lastAckedTx) and 0xFF
+        }
+        return unacked < remoteWin
+    }
+
+    fun prepareWeaveMessage(rawWeave: ByteArray): ByteArray {
         val msg = ByteArray(2 + rawWeave.size)
         msg[0] = (rawWeave.size and 0xFF).toByte()
         msg[1] = ((rawWeave.size ushr 8) and 0xFF).toByte()
         System.arraycopy(rawWeave, 0, msg, 2, rawWeave.size)
+        return msg
+    }
 
+    /** Build one BTP fragment lazily at `offset`, piggybacking an ACK on any fragment if needed. */
+    fun buildFragment(msg: ByteArray, offset: Int): WoBleFragment {
+        val first = offset == 0
+        val includeAck = hasUnackedRx
+        var flags = if (first) 0x01 else 0x02
+        if (includeAck) flags = flags or 0x08
+        val hdrSize = 1 + (if (includeAck) 1 else 0) + 1 + (if (first) 2 else 0)
+        val chunkLen = minOf(maxFrag - hdrSize, msg.size - offset).coerceAtLeast(1)
+        if (offset + chunkLen >= msg.size) flags = flags or 0x04
+
+        val frag = ByteArrayOutputStream(hdrSize + chunkLen)
+        frag.write(flags)
+        if (includeAck) {
+            frag.write(rxLastSeq)
+            hasUnackedRx = false
+            rxUnacked = 0
+        }
+        val seq = txSeq
+        frag.write(seq)
+        txSeq = (txSeq + 1) and 0xFF
+        if (first) {
+            frag.write(msg.size and 0xFF)
+            frag.write((msg.size ushr 8) and 0xFF)
+        }
+        frag.write(msg, offset, chunkLen)
+        return WoBleFragment(seq = seq, packet = frag.toByteArray(), consumed = chunkLen)
+    }
+
+    fun encodeWeaveFrame(rawWeave: ByteArray): List<Pair<Int, ByteArray>> {
+        val msg = prepareWeaveMessage(rawWeave)
         val packets = mutableListOf<Pair<Int, ByteArray>>()
         var offset = 0
-        var first = true
         while (offset < msg.size) {
-            val includeAck = first && hasUnackedRx
-            var flags = if (first) 0x01 else 0x02
-            if (includeAck) flags = flags or 0x08
-            val hdrSize = 1 + (if (includeAck) 1 else 0) + 1 + (if (first) 2 else 0)
-            val chunkLen = minOf(maxFrag - hdrSize, msg.size - offset).coerceAtLeast(1)
-            if (offset + chunkLen >= msg.size) flags = flags or 0x04
-
-            val frag = ByteArrayOutputStream(hdrSize + chunkLen)
-            frag.write(flags)
-            if (includeAck) {
-                frag.write(rxLastSeq)
-                hasUnackedRx = false
-            }
-            val seq = txSeq
-            frag.write(seq)
-            txSeq = (txSeq + 1) and 0xFF
-            if (first) {
-                frag.write(msg.size and 0xFF)
-                frag.write((msg.size ushr 8) and 0xFF)
-            }
-            frag.write(msg, offset, chunkLen)
-            packets.add(seq to frag.toByteArray())
-            offset += chunkLen
-            first = false
+            val frag = buildFragment(msg, offset)
+            packets.add(frag.seq to frag.packet)
+            offset += frag.consumed
         }
         return packets
     }
@@ -691,6 +731,7 @@ class WoBleFramer(var maxFrag: Int = 120) {
         val seq = txSeq
         txSeq = (txSeq + 1) and 0xFF
         hasUnackedRx = false
+        rxUnacked = 0
         return seq to byteArrayOf(0x08, rxLastSeq.toByte(), seq.toByte())
     }
 
@@ -701,6 +742,15 @@ class WoBleFramer(var maxFrag: Int = 120) {
             (packet[1].toInt() and 0xFF) == 0x6C
         ) {
             remoteWin = maxOf(packet[5].toInt() and 0xFF, 2)
+            val selFrag = (packet[3].toInt() and 0xFF) or ((packet[4].toInt() and 0xFF) shl 8)
+            if (selFrag >= 20) {
+                maxFrag = selFrag
+            }
+            // BTP: the handshake response counts as the Guard's sequence number 0
+            // and must be acknowledged by the central.
+            rxLastSeq = 0
+            hasUnackedRx = true
+            rxUnacked = 1
             ready = true
             return WoBleRxResult(WoBleRxEvent.READY, packet, false)
         }
@@ -722,6 +772,7 @@ class WoBleFramer(var maxFrag: Int = 120) {
         idx += 1
         rxLastSeq = seq
         hasUnackedRx = true
+        rxUnacked += 1
         val isData = (flags and 0x07) != 0
         if (!isData) return WoBleRxResult(WoBleRxEvent.ACK, null, false)
 
@@ -868,14 +919,14 @@ class GuardBleProvisioner(private val context: Context) {
 
             // Echo + Identify
             executeRequest(transport, session, "Echo", 0x00000001, 1, "hello".toByteArray(Charsets.US_ASCII))
-            val ident = executeRequest(transport, session, "Identify", 0x0000000E, 1, ByteArray(0))
+            val ident = executeRequest(transport, session, "Identify", 0x0000000E, 1, WoBleConstants.IDENTIFY_REQ_PAYLOAD)
             var fabricId = WeaveProtocolHelpers.parseIdentifyFabricId(ident.body)
             var createdNewFabric = false
 
             if (fabricId == 0L) {
                 onStage(GuardBleProvisionStage.CREATING_FABRIC)
                 executeRequest(transport, session, "CreateFabric", 0x00000005, 1, ByteArray(0))
-                val ident2 = executeRequest(transport, session, "Identify", 0x0000000E, 1, ByteArray(0))
+                val ident2 = executeRequest(transport, session, "Identify", 0x0000000E, 1, WoBleConstants.IDENTIFY_REQ_PAYLOAD)
                 fabricId = WeaveProtocolHelpers.parseIdentifyFabricId(ident2.body)
                 createdNewFabric = true
             }
@@ -1098,6 +1149,9 @@ private class AndroidWoBleTransport(
                 connectedDeferred.completeExceptionally(err)
                 servicesDeferred.completeExceptionally(err)
                 readyDeferred.completeExceptionally(err)
+                pendingWrite?.completeExceptionally(err)
+                pendingDescriptorWrite?.completeExceptionally(err)
+                ackSignals.close(err)
                 rxFrames.close(err)
                 return
             }
@@ -1106,12 +1160,19 @@ private class AndroidWoBleTransport(
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 val err = GuardBleProvisionException("Nest Guard disconnected during setup.")
                 readyDeferred.completeExceptionally(err)
+                pendingWrite?.completeExceptionally(err)
+                pendingDescriptorWrite?.completeExceptionally(err)
+                ackSignals.close(err)
                 rxFrames.close(err)
             }
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            mtuDeferred.complete(if (status == BluetoothGatt.GATT_SUCCESS) mtu else 23)
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                mtuDeferred.complete(mtu)
+            } else {
+                mtuDeferred.completeExceptionally(GuardBleProvisionException("MTU negotiation failed (status $status)."))
+            }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
@@ -1156,31 +1217,46 @@ private class AndroidWoBleTransport(
             WoBleRxEvent.FRAME -> {
                 res.payload?.let { rxFrames.trySend(it) }
                 val expectedSeq = synchronized(framer) { framer.rxLastSeq }
-                scope.launch {
-                    delay(150)
-                    writeMutex.withLock {
-                        val pkt = synchronized(framer) {
-                            if (framer.hasUnackedRx && framer.rxLastSeq == expectedSeq) {
-                                framer.buildStandaloneAck().second
-                            } else {
-                                null
-                            }
-                        }
-                        if (pkt != null) runCatching { writeC1Locked(pkt) }
-                    }
-                }
+                scheduleDelayedAck(expectedSeq)
             }
             WoBleRxEvent.FRAG -> if (res.needsImmediateAck) {
                 scope.launch {
-                    writeMutex.withLock {
-                        val pkt = synchronized(framer) {
-                            if (framer.hasUnackedRx) framer.buildStandaloneAck().second else null
-                        }
-                        if (pkt != null) runCatching { writeC1Locked(pkt) }
-                    }
+                    runCatching { sendAckNow() }
                 }
             }
-            WoBleRxEvent.ACK -> Unit
+            WoBleRxEvent.ACK -> {
+                val ackSeq = synchronized(framer) {
+                    if (framer.shouldScheduleAckForAckOnly) framer.rxLastSeq else null
+                }
+                if (ackSeq != null) {
+                    scheduleDelayedAck(ackSeq)
+                }
+            }
+        }
+    }
+
+    private suspend fun sendAckNow() {
+        writeMutex.withLock {
+            val pkt = synchronized(framer) {
+                if (framer.hasUnackedRx) framer.buildStandaloneAck().second else null
+            }
+            if (pkt != null) writeC1Locked(pkt)
+        }
+    }
+
+    private fun scheduleDelayedAck(expectedSeq: Int) {
+        scope.launch {
+            delay(150)
+            writeMutex.withLock {
+                val pkt = synchronized(framer) {
+                    if (framer.hasUnackedRx && framer.rxLastSeq == expectedSeq) {
+                        framer.buildStandaloneAck().second
+                    } else {
+                        null
+                    }
+                }
+                if (pkt != null) runCatching { writeC1Locked(pkt) }
+            }
         }
     }
 
@@ -1193,12 +1269,14 @@ private class AndroidWoBleTransport(
 
         // Negotiate larger MTU when supported so WoBLE frames fit in fewer packets.
         val negotiatedMtu = if (g.requestMtu(247)) {
-            runCatching { withTimeout(3_000L) { mtuDeferred.await() } }.getOrDefault(23)
+            runCatching { withTimeout(3_000L) { mtuDeferred.await() } }.getOrNull()
         } else {
-            23
+            null
         }
-        synchronized(framer) {
-            framer.maxFrag = minOf(120, (negotiatedMtu - 3).coerceAtLeast(20))
+        if (negotiatedMtu != null) {
+            synchronized(framer) {
+                framer.maxFrag = (negotiatedMtu - 3).coerceAtLeast(20)
+            }
         }
 
         if (!g.discoverServices()) {
@@ -1217,6 +1295,12 @@ private class AndroidWoBleTransport(
 
         onHandshakeStart()
 
+        // BTP requires writing capabilities handshake to C1 BEFORE subscribing to C2;
+        // subscribing to C2 first causes Nest Guard 1.4-7 to reject/disconnect.
+        writeMutex.withLock {
+            writeC1Locked(WoBleConstants.HANDSHAKE_REQ)
+        }
+
         if (!g.setCharacteristicNotification(c2, true)) {
             throw GuardBleProvisionException("Failed to enable WoBLE C2 notifications.")
         }
@@ -1229,10 +1313,18 @@ private class AndroidWoBleTransport(
         }
         writeDescriptor(g, cccd, enableVal)
 
-        writeMutex.withLock {
-            writeC1Locked(WoBleConstants.HANDSHAKE_REQ)
-        }
         withTimeout(15_000L) { readyDeferred.await() }
+
+        // Honor Guard's selected fragment size, bounded by the link's negotiated ATT MTU if smaller.
+        if (negotiatedMtu != null) {
+            val attMax = (negotiatedMtu - 3).coerceAtLeast(20)
+            synchronized(framer) {
+                framer.maxFrag = minOf(framer.maxFrag, attMax)
+            }
+        }
+
+        // BTP: acknowledge the Guard's capabilities handshake response (implicit sequence number 0).
+        sendAckNow()
     }
 
     private suspend fun writeDescriptor(
@@ -1290,22 +1382,28 @@ private class AndroidWoBleTransport(
 
     suspend fun sendFrame(rawWeave: ByteArray) {
         writeMutex.withLock {
-            val packets = synchronized(framer) { framer.encodeWeaveFrame(rawWeave) }
-            for ((seq, pkt) in packets) {
-                while (true) {
-                    val canSend = synchronized(framer) {
-                        val unacked = if (framer.lastAckedTx < 0) {
-                            seq + 1
-                        } else {
-                            (seq - framer.lastAckedTx) and 0xFF
+            val msg = framer.prepareWeaveMessage(rawWeave)
+            var offset = 0
+            while (offset < msg.size) {
+                val seq = synchronized(framer) { framer.txSeq }
+                try {
+                    withTimeout(10_000L) {
+                        while (true) {
+                            val canSend = synchronized(framer) { framer.canSendNext(seq) }
+                            if (canSend) break
+                            ackSignals.receive()
                         }
-                        unacked < framer.remoteWin
                     }
-                    if (canSend) break
-                    val gotAck = runCatching { withTimeout(2_000L) { ackSignals.receive() } }.isSuccess
-                    if (!gotAck) break
+                } catch (e: TimeoutCancellationException) {
+                    val lastAcked = synchronized(framer) { framer.lastAckedTx }
+                    throw GuardBleProvisionException(
+                        "No BTP acknowledgment from Nest Guard for 10s (lastAcked=$lastAcked, nextSeq=$seq).",
+                        e,
+                    )
                 }
-                writeC1Locked(pkt)
+                val frag = synchronized(framer) { framer.buildFragment(msg, offset) }
+                offset += frag.consumed
+                writeC1Locked(frag.packet)
             }
         }
     }

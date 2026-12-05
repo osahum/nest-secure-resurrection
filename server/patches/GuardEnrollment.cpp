@@ -17,9 +17,9 @@ Result Bind(const char *database, uint64_t authenticatedNode, uint64_t fabric, u
     // A retry with the same authenticated identity and token acknowledges the
     // existing association without changing its timestamp or creating a new one.
     const char *sql =
-        "UPDATE enrollment SET bound_at=coalesce(bound_at,unixepoch()) "
+        "UPDATE enrollment SET bound_at=coalesce(bound_at,CAST(strftime('%s','now') AS INTEGER)) "
         "WHERE node=?1 AND fabric=?2 AND service=?3 AND account=?4 AND digest=?5 "
-        "AND (bound_at IS NOT NULL OR expires_at>unixepoch())";
+        "AND (bound_at IS NOT NULL OR expires_at>CAST(strftime('%s','now') AS INTEGER))";
     char nodeId[17], fabricId[17], serviceId[17];
     snprintf(nodeId, sizeof(nodeId), "%016" PRIx64, authenticatedNode);
     snprintf(fabricId, sizeof(fabricId), "%016" PRIx64, fabric);

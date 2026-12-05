@@ -74,11 +74,11 @@ FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libstdc++6 libsqlite3-0 iproute2 python3 python3-pip openssl tzdata ca-certificates \
+    libstdc++6 libsqlite3-0 iproute2 python3 python3-six python3-pip openssl tzdata ca-certificates \
     && pip3 install --no-cache-dir --prefer-binary 'HAP-python[QRCode]' \
     && apt-get purge -y --auto-remove python3-pip \
     && rm -rf /var/lib/apt/lists/* /root/.cache \
-    && python3 -c "import pyhap.accessory_driver, pyhap.accessory, zeroconf, pyqrcode"
+    && python3 -c "import six, pyhap.accessory_driver, pyhap.accessory, zeroconf, pyqrcode"
 
 COPY --from=builder /build/owner-service/owner-service-v2 /usr/local/bin/owner-service-v2
 COPY --from=builder /build/openweave-build/src/tools/weave/weave /usr/local/bin/weave
@@ -91,7 +91,9 @@ COPY --from=builder /build/openweave-build/src/device-manager/python/.libs/_Weav
 COPY enrollment/*.py /opt/nest-guard-enrollment/
 COPY owner-service/*.py /opt/nest-guard-enrollment/owner-service-v2/
 RUN ln -s /usr/local/bin/owner-service-v2 /opt/nest-guard-enrollment/owner-service-v2/owner-service-v2 \
-    && ln -s /opt/openweave-python/openweave /opt/nest-guard-enrollment/openweave
+    && ln -s /opt/openweave-python/openweave /opt/nest-guard-enrollment/openweave \
+    && echo "/opt/openweave-python" > /usr/lib/python3/dist-packages/openweave.pth \
+    && python3 -c "from openweave import WeaveDeviceMgr, WeaveTLV, WdmClient; assert hasattr(WeaveDeviceMgr.WeaveDeviceManager, 'ConnectDirectWithAccessToken')"
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 # Classic install (setup.sh) runs the service binary directly; Compose overrides this with nsr_role_runner.py.

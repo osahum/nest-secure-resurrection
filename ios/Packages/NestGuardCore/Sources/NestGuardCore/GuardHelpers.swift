@@ -1,6 +1,23 @@
 import Foundation
 
 public enum ServerURLPolicy {
+    public static func isCGNATHost(_ value: String) -> Bool {
+        var host = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let slash = host.firstIndex(of: "/") {
+            host = String(host[..<slash])
+        }
+        if host.hasPrefix("[") {
+            host = host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        } else if let colon = host.firstIndex(of: ":") {
+            host = String(host[..<colon])
+        }
+        let parts = host.split(separator: ".")
+        guard parts.count == 4 else { return false }
+        let octets = parts.compactMap { Int($0) }
+        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return false }
+        return octets[0] == 100 && (64...127).contains(octets[1])
+    }
+
     public static func isPrivateHost(_ value: String) -> Bool {
         var host = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let slash = host.firstIndex(of: "/") {

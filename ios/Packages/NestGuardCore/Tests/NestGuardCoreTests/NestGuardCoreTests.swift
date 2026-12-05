@@ -211,6 +211,11 @@ final class NestGuardCoreTests: XCTestCase {
         let hs = rx.handleRxPacket(Data([0x6E, 0x6C, 0x03, 0xF7, 0x00, 0x06]))
         XCTAssertEqual(hs.event, .ready)
         XCTAssertTrue(rx.ready)
+        XCTAssertEqual(rx.remoteWin, 6)
+        XCTAssertEqual(rx.maxFrag, 247)
+        XCTAssertTrue(rx.hasUnackedRx)
+        XCTAssertEqual(rx.rxLastSeq, 0)
+        XCTAssertEqual(rx.rxUnacked, 1)
 
         let payload = Data((0..<60).map { UInt8($0) })
         let frags = tx.encodeWeaveFrame(payload)
@@ -257,5 +262,122 @@ final class NestGuardCoreTests: XCTestCase {
         withUnsafeBytes(of: &fid) { ident.append(contentsOf: $0) }
         ident.append(0x18)
         XCTAssertEqual(try WeaveProtocolHelpers.parseIdentifyFabricID(ident), 0x0011223344556677)
+    }
+
+    func testIdentifyRequestPayloadMatches16ByteOpenWeaveSpec() {
+        XCTAssertEqual(WoBLEConstants.identifyReqPayload.count, 16)
+        XCTAssertEqual(dataToHex(WoBLEConstants.identifyReqPayload), "ffffffffffffffff00000000ffffffff")
+    }
+
+    func testWoBLEHandshakeHonorsNegotiatedFragSizeAndAcksSeqZero() {
+        let framer = WoBLEFramer(maxFrag: 120)
+        // Guard 1.4-7 capabilities response: ver=3, sel_frag=0x0080 (128), window=3
+        let hs = framer.handleRxPacket(Data([0x6E, 0x6C, 0x03, 0x80, 0x00, 0x03]))
+        XCTAssertEqual(hs.event, .ready)
+        XCTAssertEqual(framer.maxFrag, 128)
+        XCTAssertEqual(framer.remoteWin, 3)
+        XCTAssertTrue(framer.hasUnackedRx)
+        XCTAssertEqual(framer.rxLastSeq, 0)
+        XCTAssertEqual(framer.rxUnacked, 1)
+
+        let ack = framer.buildStandaloneAck()
+        XCTAssertEqual(ack.seq, 0)
+        XCTAssertEqual(dataToHex(ack.packet), "080000")
+        XCTAssertFalse(framer.hasUnackedRx)
+        XCTAssertEqual(framer.rxUnacked, 0)
+        XCTAssertEqual(framer.txSeq, 1)
+    }
+
+    func testWoBLELazyBuildFragmentPiggybacksAckOnContinuationFragments() {
+        let tx = WoBLEFramer(maxFrag: 24)
+        let rx = WoBLEFramer(maxFrag: 24)
+
+        _ = tx.handleRxPacket(Data([0x6E, 0x6C, 0x03, 0x18, 0x00, 0x03]))
+        _ = tx.buildStandaloneAck() // txSeq -> 1
+
+        let payload = Data((0..<60).map { UInt8(($0 * 3) & 0xFF) })
+        let msg = tx.prepareWeaveMessage(payload)
+
+        // First fragment has no unacked RX -> no ACK flag (0x08).
+        let f0 = tx.buildFragment(msg: msg, offset: 0)
+        XCTAssertEqual(f0.packet[0], 0x01)
+        XCTAssertEqual(f0.seq, 1)
+        _ = rx.handleRxPacket(f0.packet)
+
+        // Simulate Guard sending an ack-only packet (flags=0x08, ack=1, seq=1).
+        let ackRes = tx.handleRxPacket(Data([0x08, 0x01, 0x01]))
+        XCTAssertEqual(ackRes.event, .ack)
+        XCTAssertEqual(tx.lastAckedTx, 1)
+        XCTAssertTrue(tx.hasUnackedRx)
+        XCTAssertEqual(tx.rxLastSeq, 1)
+        XCTAssertEqual(tx.rxUnacked, 1)
+        XCTAssertFalse(tx.shouldScheduleAckForAckOnly)
+
+        // Second (continuation!) fragment MUST piggyback ACK for Guard's seq 1!
+        let f1 = tx.buildFragment(msg: msg, offset: f0.consumed)
+        XCTAssertEqual(f1.packet[0], 0x0A) // 0x02 (continue) | 0x08 (ack)
+        XCTAssertEqual(f1.packet[1], 1) // ackNum = 1
+        XCTAssertEqual(f1.packet[2], 2) // txSeq = 2
+        XCTAssertFalse(tx.hasUnackedRx)
+        XCTAssertEqual(tx.rxUnacked, 0)
+        _ = rx.handleRxPacket(f1.packet)
+
+        // Finish remaining fragments and verify full reassembly.
+        var off = f0.consumed + f1.consumed
+        var assembled: Data?
+        while off < msg.count {
+            let f = tx.buildFragment(msg: msg, offset: off)
+            off += f.consumed
+            let res = rx.handleRxPacket(f.packet)
+            if res.event == .frame {
+                assembled = res.payload
+            }
+        }
+        XCTAssertEqual(assembled, payload)
+    }
+
+    func testWoBLEAckOnlyThresholdAndSendWindowWrapAround() {
+        let framer = WoBLEFramer(maxFrag: 128)
+        _ = framer.handleRxPacket(Data([0x6E, 0x6C, 0x03, 0x80, 0x00, 0x03]))
+        _ = framer.buildStandaloneAck() // txSeq=1, rxUnacked=0, lastAckedTx=-1
+
+        // Initial window check (remoteWin=3, lastAckedTx=-1): seq 0,1 allowed; seq 2 blocks
+        XCTAssertTrue(framer.canSendNext(seq: 0))
+        XCTAssertTrue(framer.canSendNext(seq: 1))
+        XCTAssertFalse(framer.canSendNext(seq: 2))
+
+        // 1st ack-only packet (ack=0, seq=1): opens seq 2, does not yet fill remoteWin-1=2
+        _ = framer.handleRxPacket(Data([0x08, 0x00, 0x01]))
+        XCTAssertTrue(framer.canSendNext(seq: 2))
+        XCTAssertFalse(framer.canSendNext(seq: 3))
+        XCTAssertFalse(framer.shouldScheduleAckForAckOnly)
+
+        // 2nd ack-only packet (ack=1, seq=2): rxUnacked == 2 >= remoteWin-1 -> schedule delayed ACK
+        _ = framer.handleRxPacket(Data([0x08, 0x01, 0x02]))
+        XCTAssertTrue(framer.shouldScheduleAckForAckOnly)
+
+        // Sending standalone ACK resets rxUnacked and stops ping-pong
+        _ = framer.buildStandaloneAck()
+        XCTAssertFalse(framer.shouldScheduleAckForAckOnly)
+        XCTAssertEqual(framer.rxUnacked, 0)
+
+        // Wrap-around check: peer ACKs 254 -> seq 255 (diff 1) and seq 0 (diff 2) allowed, seq 1 (diff 3) blocked
+        _ = framer.handleRxPacket(Data([0x08, 254, 0x03]))
+        XCTAssertEqual(framer.lastAckedTx, 254)
+        XCTAssertTrue(framer.canSendNext(seq: 255))
+        XCTAssertTrue(framer.canSendNext(seq: 0))
+        XCTAssertFalse(framer.canSendNext(seq: 1))
+    }
+
+    func testCGNATHostDetectionAndATSBlockedErrorMessage() {
+        XCTAssertTrue(ServerURLPolicy.isCGNATHost("100.80.10.2"))
+        XCTAssertTrue(ServerURLPolicy.isCGNATHost("100.64.0.1:8420"))
+        XCTAssertFalse(ServerURLPolicy.isCGNATHost("192.168.1.50"))
+        XCTAssertFalse(ServerURLPolicy.isCGNATHost("100.128.0.1"))
+
+        let tsErr = GuardAPIError.atsBlocked("100.80.10.2").errorDescription ?? ""
+        XCTAssertTrue(tsErr.contains("tailscale serve --bg 8420"))
+        let otherErr = GuardAPIError.atsBlocked("guard.example.com").errorDescription ?? ""
+        XCTAssertTrue(otherErr.contains("App Transport Security"))
     }
 }

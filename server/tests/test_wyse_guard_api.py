@@ -3170,7 +3170,11 @@ class WyseGuardApiTests(unittest.TestCase):
                 ghome_enabled=True,
             )
             ctx.ghome._pin_fail_delay_sec = 0.0
-            srv = ThreadingHTTPServer(("127.0.0.1", 0), api_mod.make_handler(ctx))
+
+            class _BurstHTTPServer(ThreadingHTTPServer):
+                request_queue_size = 64
+
+            srv = _BurstHTTPServer(("127.0.0.1", 0), api_mod.make_handler(ctx))
             port = srv.server_address[1]
             t = threading.Thread(target=srv.serve_forever, daemon=True)
             t.start()
@@ -3273,6 +3277,66 @@ class WyseGuardApiTests(unittest.TestCase):
                 ctx.stop()
                 srv.shutdown()
                 srv.server_close()
+
+    def test_v112_latest_trait_packets_and_0303_history_fixes(self) -> None:
+        # 1. Remote arm/panic commands encode actor method 5 (App), not 4 (Nest Tag)
+        arm_hex = api_mod._build_arm_command_args_hex(3, "18b4300000000001")
+        self.assertIn("350224010530020a", arm_hex)
+        panic_hex = api_mod._build_panic_command_args_hex(True, "18b4300000000001")
+        self.assertIn("350224010530020a", panic_hex)
+
+        # 2. 0x235a0303 event_type=2 (exit-delay timer state) is ignored; event_type=1 reads field 6 for ARMING vs ARMED
+        users = {"18b4300000000001": "Owner"}
+        exit_end = {
+            "profile_id": "0x235a0303",
+            "event_type": 2,
+            "timestamp_ms": 1796283495257,
+            "data": {"1": 1},
+        }
+        self.assertIsNone(api_mod._format_event_record(exit_end, users))
+        exit_start = {
+            "profile_id": "0x235a0303",
+            "event_type": 2,
+            "timestamp_ms": 1796283435247,
+            "data": {"1": 2},
+        }
+        self.assertIsNone(api_mod._format_event_record(exit_start, users))
+
+        arming_ev = {
+            "profile_id": "0x235a0303",
+            "event_type": 1,
+            "timestamp_ms": 1796283435232,
+            "data": {"1": 3, "2": 1, "3": {"1": 5, "2": "0200010000000030b418"}, "5": 1, "6": 2},
+        }
+        fmt_arming = api_mod._format_event_record(arming_ev, users)
+        self.assertIsNotNone(fmt_arming)
+        self.assertEqual(fmt_arming["title"], "Arming started: Away and Guarding")
+        self.assertEqual(fmt_arming["subtitle"], "Owner via App")
+
+        armed_ev = {
+            "profile_id": "0x235a0303",
+            "event_type": 1,
+            "timestamp_ms": 1796283495233,
+            "data": {"1": 3, "2": 3, "3": {"1": 5, "2": "0200010000000030b418"}, "5": 1, "6": 1},
+        }
+        fmt_armed = api_mod._format_event_record(armed_ev, users)
+        self.assertIsNotNone(fmt_armed)
+        self.assertEqual(fmt_armed["title"], "Armed: Away and Guarding")
+        self.assertEqual(fmt_armed["subtitle"], "Owner via App")
+
+        # 3. latest_trait_packets preserves ARMED_HOME even after recent_deltas evicts the arm packet
+        snap = self._sample_snapshot()
+        # Construct a minimal WDM NotificationRequest updating 0x235a0303 to {1: 2 (HOME), 3: 3 (ARMED)}
+        # Structure { 10: Array [ Structure { 1: Path [ 1: Structure { 2: uint32(0x235a0303) } ], 10: Structure { 1: 2, 3: 3 } } ] }
+        armed_home_wdm_hex = "15360a1537013501260203035a231818350a24010224030318181818"
+        snap["latest_trait_packets"] = [
+            {"seq": 500, "ts_utc": "2026-12-05T17:00:00Z", "hex": armed_home_wdm_hex}
+        ]
+        snap["recent_deltas"] = []
+        raw_state = api_mod.guard_alarm.reconstruct_guard_state(snap)
+        t0303 = raw_state["security"]["0x235a0303"]["fields"]
+        self.assertEqual(t0303["field_1"], 2)
+        self.assertEqual(t0303["field_3"], 3)
 
 
 if __name__ == "__main__":

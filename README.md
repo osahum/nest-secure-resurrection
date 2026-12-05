@@ -39,10 +39,10 @@ Full walkthrough: **[docs/EASY_SETUP.md](docs/EASY_SETUP.md)**
 > - **Classic Linux install (`sudo ./server/setup.sh`, 3 static LAN IPs + systemd):** Still fully supported — see **[docs/SETUP.md](docs/SETUP.md)**.
 > - **Direct Cloud VPS (zero home server hardware, ~\$3–\$5/mo):** Nest Guard connects outbound to your VPS over the internet — see **[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md#direct-cloud-vps-zero-home-server-hardware)**.
 
-### Download v1.1.1 Releases
+### Download v1.1.2 Releases
 - **Server Docker Image (amd64 + arm64):** `ghcr.io/osahum/nest-secure-resurrection:latest`
-- **Android App:** [`NestSecureResurrection-v1.1.1.apk`](https://github.com/osahum/nest-secure-resurrection/releases) *(Android 8.0+)*
-- **iOS App:** [`NestSecureResurrection-v1.1.1.ipa`](https://github.com/osahum/nest-secure-resurrection/releases) *(iOS 17+, free install via SideStore / Sideloadly / AltStore or Xcode — see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**)*
+- **Android App:** [`NestSecureResurrection-v1.1.2.apk`](https://github.com/osahum/nest-secure-resurrection/releases) *(Android 8.0+)*
+- **iOS App:** [`NestSecureResurrection-v1.1.2.ipa`](https://github.com/osahum/nest-secure-resurrection/releases) *(iOS 17+, free install via SideStore / Sideloadly / AltStore or Xcode — see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md)**)*
 
 > [!NOTE]
 > **iPhone sideloading heads-up:** Unlike Android APKs, Apple requires sideloaded `.ipa` apps to be signed with an Apple ID (free works), trusted in **Settings → General → VPN & Device Management**, have **Developer Mode** enabled (**Settings → Privacy & Security → Developer Mode**, requires a quick reboot), and re-signed every 7 days on free Apple IDs (automated by SideStore / Sideloadly Wi-Fi refresh). If you'd rather avoid sideloading altogether, enable the built-in **Apple HomeKit Bridge** right inside `install.sh` (or see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md#part-2-apple-homekit-apple-home-integration)**)!

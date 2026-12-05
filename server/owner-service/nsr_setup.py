@@ -825,7 +825,7 @@ class SetupManager:
                 [sys.executable, str(Path(__file__).resolve()), "--pase-worker"],
                 input=request + "\n",
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
                 text=True,
                 timeout=70,
                 env=self._helper_env(),
@@ -833,11 +833,20 @@ class SetupManager:
             )
         except subprocess.TimeoutExpired:
             return {"error": "Timeout"}
+        stderr_lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
+        stderr_tail = sanitize_log_text(stderr_lines[-1], extra_secrets=(code,)) if stderr_lines else ""
         try:
             parsed = json.loads((proc.stdout or "").strip().splitlines()[-1])
         except (ValueError, IndexError):
-            return {"error": "NoReply"}
-        return parsed if isinstance(parsed, dict) else {"error": "NoReply"}
+            out: dict[str, Any] = {"error": "NoReply"}
+            if stderr_tail:
+                out["detail"] = stderr_tail
+            return out
+        if not isinstance(parsed, dict):
+            return {"error": "NoReply", **({"detail": stderr_tail} if stderr_tail else {})}
+        if "error" in parsed and not parsed.get("detail") and stderr_tail:
+            parsed["detail"] = stderr_tail
+        return parsed
 
     def identify(self, guard_ip: Any, entry_key: Any, node_id: Any = None) -> dict[str, Any]:
         addr = normalize_ipv4(guard_ip, "The Guard's address")
@@ -873,17 +882,28 @@ class SetupManager:
         if "error" in result:
             kind = str(result["error"])
             detail = ", ".join(f"{k}={result[k]}" for k in ("err", "profileId", "statusCode") if k in result)
-            technical = f" Technical detail: {kind}" + (f" ({detail})" if detail else "") + "."
+            err_detail = sanitize_log_text(result.get("detail", ""), extra_secrets=(code,))
+            technical_parts = [p for p in (detail, err_detail) if p]
+            technical = f" Technical detail: {kind}" + (f" ({'; '.join(technical_parts)})" if technical_parts else "") + "."
             if kind == "MissingLibrary":
-                self.record_log("error", "setup", "OpenWeave library unavailable during identify", code="NO_OPENWEAVE")
+                log_msg = (
+                    f"OpenWeave library unavailable during identify: {err_detail}"
+                    if err_detail
+                    else "OpenWeave library unavailable during identify"
+                )
+                self.record_log("error", "setup", log_msg, code="NO_OPENWEAVE")
+                hint = "Re-run the installer so the server image is rebuilt."
+                if err_detail:
+                    hint += f" Technical detail: {err_detail}"
                 raise SetupError(
                     "NO_OPENWEAVE",
                     "The OpenWeave library is not available on this server.",
-                    hint="Re-run the installer so the server image is rebuilt.",
+                    hint=hint,
                     status=HTTPStatus.SERVICE_UNAVAILABLE,
                 )
             if kind in ("Timeout", "NoReply"):
-                self.record_log("warn", "setup", f"Guard at {addr} timed out during PASE ({kind})", code="GUARD_SILENT")
+                log_msg = f"Guard at {addr} timed out during PASE ({kind}" + (f": {err_detail})" if err_detail else ")")
+                self.record_log("warn", "setup", log_msg, code="GUARD_SILENT", extra_secrets=(code,))
                 raise SetupError(
                     "GUARD_SILENT",
                     "The Guard stopped answering before it could be verified.",
@@ -1266,7 +1286,13 @@ class SetupManager:
         bound = bool((summary.get("db_row") or {}).get("bound_at")) or bool((self.binding(cfg["node_id"]) or {}).get("bound_at"))
         if proc.returncode == 0 and bound:
             self.record_log("info", "setup", f"Guard {cfg.get('node_id')} enrolled successfully")
-            return {"ok": True, "paired": True, "elapsed_s": summary.get("elapsed_s")}
+            fabric_secret_synced = self._sync_fabric_secret(cfg)
+            return {
+                "ok": True,
+                "paired": True,
+                "elapsed_s": summary.get("elapsed_s"),
+                "fabric_secret_synced": fabric_secret_synced,
+            }
         stderr_lines = [ln.strip() for ln in (proc.stderr or "").splitlines() if ln.strip()]
         detail = str(summary.get("enroll_error") or (stderr_lines[-1] if stderr_lines else "") or "no detail").strip()
         clean_detail = sanitize_log_text(detail, extra_secrets=(code,))
@@ -1280,6 +1306,53 @@ class SetupManager:
             + f"Technical detail: {clean_detail[:300]}",
             status=HTTPStatus.BAD_GATEWAY,
         )
+
+    def _sync_fabric_secret(self, cfg: dict[str, Any]) -> bool:
+        """Best-effort fetch & safe merge of Guard's kFabricSecret right after pairing."""
+        script = self.install_dir / "guard_alarm.py"
+        access_token = self.identity_dir / "access-token.bin"
+        node_id = str(cfg.get("node_id") or "").strip()
+        guard_ip = str(cfg.get("guard_ip") or "").strip()
+        if not script.exists() or not access_token.exists() or not node_id or not guard_ip:
+            return False
+        argv = [
+            sys.executable,
+            str(script),
+            "--node-id", node_id,
+            "--device-addr", guard_ip,
+            "--access-token", str(access_token),
+            "sync-fabric-secret",
+            "--settings-file", str(self.settings_file),
+        ]
+        last_err = ""
+        for attempt in range(2):
+            try:
+                proc = subprocess.run(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=45,
+                    env=self._helper_env(self._env_values(cfg)),
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                last_err = str(exc)
+            else:
+                if proc.returncode == 0:
+                    self.record_log("info", "setup", f"Synced fabric secret for Guard {node_id}")
+                    return True
+                err_lines = [ln.strip() for ln in ((proc.stderr or "") + "\n" + (proc.stdout or "")).splitlines() if ln.strip()]
+                last_err = err_lines[-1] if err_lines else f"exit code {proc.returncode}"
+            if attempt == 0:
+                time.sleep(2.0)
+        self.record_log(
+            "warn",
+            "setup",
+            f"Could not auto-sync fabric secret after pairing (passcode sync may need retry): {sanitize_log_text(last_err)}",
+            code="FABRIC_SECRET_SYNC_FAILED",
+        )
+        return False
 
     # ── optional server-side BLE helpers ──
 
@@ -1376,12 +1449,17 @@ class SetupManager:
             async with mod.BleakWoBleTransport(target_addr) as transport:
                 session = await mod.establish_pase(transport, peer_node, code)
                 await mod.execute_request(transport, session, mod.Request("Echo", 0x00000001, 1, b"hello"))
-                ident = await mod.execute_request(transport, session, mod.Request("Identify", 0x0000000E, 1, b""))
+                ident_payload = getattr(
+                    mod,
+                    "IDENTIFY_REQUEST_PAYLOAD",
+                    struct.pack("<QIHH", 0xFFFFFFFFFFFFFFFF, 0, 0xFFFF, 0xFFFF),
+                )
+                ident = await mod.execute_request(transport, session, mod.Request("Identify", 0x0000000E, 1, ident_payload))
                 fabric_id = mod.parse_identify_fabric_id(ident["body"])
                 created_fabric = False
                 if fabric_id == 0:
                     await mod.execute_request(transport, session, mod.Request("CreateFabric", 0x00000005, 1, b""))
-                    ident2 = await mod.execute_request(transport, session, mod.Request("Identify", 0x0000000E, 1, b""))
+                    ident2 = await mod.execute_request(transport, session, mod.Request("Identify", 0x0000000E, 1, ident_payload))
                     fabric_id = mod.parse_identify_fabric_id(ident2["body"])
                     created_fabric = True
                 add_resp = await mod.execute_request(
@@ -1796,8 +1874,8 @@ def _pase_worker() -> int:
         try:
             try:
                 from openweave.WeaveDeviceMgr import WeaveDeviceManager  # type: ignore
-            except Exception:
-                data = {"error": "MissingLibrary"}
+            except Exception as exc:
+                data = {"error": "MissingLibrary", "detail": f"{type(exc).__name__}: {exc}"}
             else:
                 manager = WeaveDeviceManager()
                 manager.SetLogFilter(0)

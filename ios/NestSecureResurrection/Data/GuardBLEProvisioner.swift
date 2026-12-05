@@ -67,6 +67,8 @@ final class GuardBLEProvisioner: NSObject {
     private var rxQueue: [Data] = []
     private var rxWaiters: [(id: UUID, cont: CheckedContinuation<Data, Error>)] = []
     private var ackWaiters: [(id: UUID, cont: CheckedContinuation<Bool, Never>)] = []
+    private var isWritingC1 = false
+    private var writeLockWaiters: [CheckedContinuation<Void, Never>] = []
 
     private var poweredOnContinuation: CheckedContinuation<Void, Error>?
     private var connectContinuation: CheckedContinuation<Void, Error>?
@@ -235,7 +237,7 @@ final class GuardBLEProvisioner: NSObject {
         )
 
         let maxWrite = peripheral.maximumWriteValueLength(for: .withResponse)
-        framer.maxFrag = max(20, min(120, maxWrite))
+        framer.maxFrag = max(20, maxWrite)
 
         try await awaitWithTimeout(
             seconds: 15,
@@ -273,8 +275,13 @@ final class GuardBLEProvisioner: NSObject {
         c1Char = c1
         c2Char = c2
 
-        // 2. Enable C2 indications/notifications & send WoBLE handshake
+        // 2. Write WoBLE capabilities handshake to C1 BEFORE subscribing to C2;
+        // subscribing to C2 first causes Nest Guard 1.4-7 to reject/disconnect.
         activeStage = .handshake
+        try await withWriteLock {
+            try await self.writeC1Locked(WoBLEConstants.handshakeReq)
+        }
+
         try await awaitWithTimeout(
             seconds: 10,
             register: { cont in
@@ -287,7 +294,6 @@ final class GuardBLEProvisioner: NSObject {
             }
         )
 
-        try await writeC1(WoBLEConstants.handshakeReq)
         if !framer.ready {
             try await awaitWithTimeout(
                 seconds: 15,
@@ -300,6 +306,14 @@ final class GuardBLEProvisioner: NSObject {
                 }
             )
         }
+
+        // Honor Guard's selected fragment size, bounded only by CoreBluetooth's max write length.
+        if maxWrite >= 20 {
+            framer.maxFrag = min(framer.maxFrag, maxWrite)
+        }
+
+        // BTP: acknowledge the Guard's capabilities handshake response (implicit sequence number 0).
+        try await sendAckNow()
 
         // 3. PASE Authentication (run MODP-1024 big-integer math off @MainActor so UI stays responsive)
         activeStage = .authenticating
@@ -322,14 +336,14 @@ final class GuardBLEProvisioner: NSObject {
 
         // 4. Echo + Identify + CreateFabric (if factory-reset)
         _ = try await executeRequest(session: session, name: "Echo", profile: 0x00000001, messageType: 1, payload: Data("hello".utf8))
-        let ident = try await executeRequest(session: session, name: "Identify", profile: 0x0000000E, messageType: 1, payload: Data())
+        let ident = try await executeRequest(session: session, name: "Identify", profile: 0x0000000E, messageType: 1, payload: WoBLEConstants.identifyReqPayload)
         var fabricID = try WeaveProtocolHelpers.parseIdentifyFabricID(ident.body)
         var createdFabric = false
 
         if fabricID == 0 {
             activeStage = .creatingFabric
             _ = try await executeRequest(session: session, name: "CreateFabric", profile: 0x00000005, messageType: 1, payload: Data())
-            let ident2 = try await executeRequest(session: session, name: "Identify", profile: 0x0000000E, messageType: 1, payload: Data())
+            let ident2 = try await executeRequest(session: session, name: "Identify", profile: 0x0000000E, messageType: 1, payload: WoBLEConstants.identifyReqPayload)
             fabricID = try WeaveProtocolHelpers.parseIdentifyFabricID(ident2.body)
             createdFabric = true
         }
@@ -400,7 +414,26 @@ final class GuardBLEProvisioner: NSObject {
         return decoded
     }
 
-    private func writeC1(_ data: Data) async throws {
+    private func withWriteLock<T>(_ body: () async throws -> T) async throws -> T {
+        if isWritingC1 {
+            await withCheckedContinuation { cont in
+                writeLockWaiters.append(cont)
+            }
+        }
+        isWritingC1 = true
+        defer {
+            if !writeLockWaiters.isEmpty {
+                let next = writeLockWaiters.removeFirst()
+                next.resume()
+            } else {
+                isWritingC1 = false
+            }
+        }
+        try Task.checkCancellation()
+        return try await body()
+    }
+
+    private func writeC1Locked(_ data: Data) async throws {
         guard let peripheral = activePeripheral, let c1 = c1Char else {
             throw GuardBLEProvisionError.disconnected
         }
@@ -417,20 +450,54 @@ final class GuardBLEProvisioner: NSObject {
         )
     }
 
-    private func sendWeaveFrame(_ rawWeave: Data) async throws {
-        let packets = framer.encodeWeaveFrame(rawWeave)
-        for (seq, pkt) in packets {
-            while true {
-                let unacked: Int = if framer.lastAckedTx < 0 {
-                    Int(seq) + 1
-                } else {
-                    (Int(seq) - framer.lastAckedTx) & 0xFF
-                }
-                if unacked < framer.remoteWin { break }
-                let gotAck = await waitForAckSignal(timeoutSeconds: 2.0)
-                if !gotAck { break }
+    private func sendAckNow() async throws {
+        try await withWriteLock {
+            guard self.framer.hasUnackedRx else { return }
+            let (_, pkt) = self.framer.buildStandaloneAck()
+            try await self.writeC1Locked(pkt)
+        }
+    }
+
+    private func scheduleDelayedAck(expectedSeq: UInt8) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self, self.activePeripheral != nil else { return }
+            try? await self.withWriteLock {
+                guard self.framer.hasUnackedRx, self.framer.rxLastSeq == expectedSeq else { return }
+                let (_, pkt) = self.framer.buildStandaloneAck()
+                try await self.writeC1Locked(pkt)
             }
-            try await writeC1(pkt)
+        }
+    }
+
+    private func sendWeaveFrame(_ rawWeave: Data) async throws {
+        try await withWriteLock {
+            let msg = self.framer.prepareWeaveMessage(rawWeave)
+            var offset = 0
+            while offset < msg.count {
+                let seq = self.framer.txSeq
+                let deadline = Date().addingTimeInterval(10.0)
+                while !self.framer.canSendNext(seq: seq) {
+                    let remaining = deadline.timeIntervalSinceNow
+                    if remaining <= 0 {
+                        throw GuardBLEProvisionError.timeout(
+                            "No BTP acknowledgment from Nest Guard for 10s (lastAcked=\(self.framer.lastAckedTx), nextSeq=\(seq))."
+                        )
+                    }
+                    let gotSignal = await self.waitForAckSignal(timeoutSeconds: remaining)
+                    if self.activePeripheral == nil {
+                        throw GuardBLEProvisionError.disconnected
+                    }
+                    if !gotSignal && !self.framer.canSendNext(seq: seq) {
+                        throw GuardBLEProvisionError.timeout(
+                            "No BTP acknowledgment from Nest Guard for 10s (lastAcked=\(self.framer.lastAckedTx), nextSeq=\(seq))."
+                        )
+                    }
+                }
+                let (_, pkt, consumed) = self.framer.buildFragment(msg: msg, offset: offset)
+                offset += consumed
+                try await self.writeC1Locked(pkt)
+            }
         }
     }
 
@@ -618,6 +685,9 @@ extension GuardBLEProvisioner: CBCentralManagerDelegate, CBPeripheralDelegate {
     nonisolated func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         Task { @MainActor in
             if activePeripheral?.identifier == peripheral.identifier {
+                activePeripheral = nil
+                c1Char = nil
+                c2Char = nil
                 failAllWaiters(error ?? GuardBLEProvisionError.disconnected)
             }
         }
@@ -688,23 +758,18 @@ extension GuardBLEProvisioner: CBCentralManagerDelegate, CBPeripheralDelegate {
                         rxQueue.append(payload)
                     }
                 }
-                let expectedSeq = framer.rxLastSeq
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(150))
-                    guard let self, self.framer.hasUnackedRx, self.framer.rxLastSeq == expectedSeq else { return }
-                    let (_, pkt) = self.framer.buildStandaloneAck()
-                    try? await self.writeC1(pkt)
-                }
+                scheduleDelayedAck(expectedSeq: framer.rxLastSeq)
             case .frag:
                 if res.needsImmediateAck {
                     Task { @MainActor [weak self] in
-                        guard let self, self.framer.hasUnackedRx else { return }
-                        let (_, pkt) = self.framer.buildStandaloneAck()
-                        try? await self.writeC1(pkt)
+                        guard let self else { return }
+                        try? await self.sendAckNow()
                     }
                 }
             case .ack:
-                break
+                if framer.shouldScheduleAckForAckOnly {
+                    scheduleDelayedAck(expectedSeq: framer.rxLastSeq)
+                }
             }
         }
     }

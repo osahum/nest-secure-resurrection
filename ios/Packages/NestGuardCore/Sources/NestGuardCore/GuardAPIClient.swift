@@ -3,6 +3,7 @@ import Foundation
 public enum GuardAPIError: LocalizedError, Sendable {
     case invalidURL
     case cleartextDisallowed
+    case atsBlocked(String)
     case httpError(Int, String)
     case decodingError(String)
 
@@ -12,6 +13,11 @@ public enum GuardAPIError: LocalizedError, Sendable {
             return "Invalid server URL"
         case .cleartextDisallowed:
             return "HTTPS is required for non-local server addresses"
+        case .atsBlocked(let host):
+            if ServerURLPolicy.isCGNATHost(host) {
+                return "iOS App Transport Security blocks plain HTTP to Tailscale/CGNAT addresses (\(host)). Use HTTPS instead (for example: 'tailscale serve --bg 8420' for an https://*.ts.net URL) or connect over your local LAN."
+            }
+            return "iOS App Transport Security requires HTTPS for this server address. Use an https:// URL or a local LAN IP."
         case .httpError(let code, let message):
             return message.isEmpty ? "HTTP \(code)" : message
         case .decodingError(let msg):
@@ -420,6 +426,11 @@ public final class GuardAPIClient: Sendable {
                         }
                     }
                     continuation.yield(.disconnected("Stream closed"))
+                } catch let err as URLError where err.code == .appTransportSecurityRequiresSecureConnection {
+                    if !Task.isCancelled {
+                        let host = URL(string: ServerURLPolicy.normalizeURL(config.baseUrl))?.host ?? ""
+                        continuation.yield(.disconnected(GuardAPIError.atsBlocked(host).localizedDescription))
+                    }
                 } catch {
                     if !Task.isCancelled {
                         continuation.yield(.disconnected(error.localizedDescription))
@@ -453,7 +464,13 @@ public final class GuardAPIClient: Sendable {
     }
 
     private func executeData(_ request: URLRequest, using customSession: URLSession? = nil) async throws -> Data {
-        let (data, response) = try await (customSession ?? session).data(for: request)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await (customSession ?? session).data(for: request)
+        } catch let err as URLError where err.code == .appTransportSecurityRequiresSecureConnection {
+            throw GuardAPIError.atsBlocked(request.url?.host ?? "")
+        }
         guard let http = response as? HTTPURLResponse else {
             throw GuardAPIError.httpError(0, "Invalid server response")
         }

@@ -119,7 +119,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Server Connection")
                 } footer: {
-                    Text("Scan the QR code from setup.sh or your server's /setup web portal. Your token is encrypted in the iOS Keychain.")
+                    Text("Scan the QR code from setup.sh or your server's /setup web portal. Your token is encrypted in the iOS Keychain. Over Tailscale, use HTTPS (e.g. tailscale serve --bg 8420 for an https://*.ts.net URL).")
                 }
 
                 Section("First-Time Guard Setup") {
@@ -213,7 +213,7 @@ struct SettingsView: View {
                 }
 
                 Section("About") {
-                    LabeledContent("App Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.1")
+                    LabeledContent("App Version", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.2")
                     LabeledContent("Live Stream", value: store.sseConnected ? "Connected" : "Disconnected")
                 }
             }

@@ -246,6 +246,78 @@ WeaveTunnelServer::WeaveTunnelServer()
     memset((void *)vRouteDB.RouteTable, 0, sizeof(vRouteDB.RouteTable));
 }
 
+static const uint16_t kTunnelKeepAliveIntervalSec = 20;
+static const uint16_t kTunnelKeepAliveProbeCount  = 3;
+static const uint32_t kPreTunnelIdleTimeoutMs     = 60000;
+
+bool WeaveTunnelServer::HasRouteForConnection(const WeaveConnection *con) const
+{
+    for (int i = 0; i < SERVICE_ROUTE_TABLE_SIZE; i++)
+    {
+        if (vRouteDB.RouteTable[i].outgoingCon[0] == con ||
+            vRouteDB.RouteTable[i].outgoingCon[1] == con)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void WeaveTunnelServer::EvictConnection(WeaveConnection *con, const char *reason)
+{
+    if (con == NULL)
+        return;
+    char ipAddrStr[64];
+    con->PeerAddr.ToString(ipAddrStr, sizeof(ipAddrStr));
+    printf("Tunnel evicting connection node=0x%016" PRIx64 " addr=%s reason=%s\n",
+           con->PeerNodeId, ipAddrStr, reason);
+    fflush(stdout);
+    vRouteDB.RemoveRouteEntryByConnection(con);
+    mConTable.RemoveConnection(con);
+    con->Abort();
+}
+
+void WeaveTunnelServer::HandleTunnelAcceptError(WeaveMessageLayer *msgLayer, WEAVE_ERROR err)
+{
+    HandleAcceptConnectionError(msgLayer, err);
+    if (err != WEAVE_ERROR_TOO_MANY_CONNECTIONS)
+        return;
+
+    // Pass 1: Evict any unauthenticated/dangling connections with no active tunnel routes.
+    bool evicted = false;
+    for (int i = 0; i < CONNECTION_TABLE_SIZE; i++)
+    {
+        WeaveConnection *con = gTunServer.mConTable.mTable[i].mConnection;
+        if (con != NULL && !gTunServer.HasRouteForConnection(con))
+        {
+            gTunServer.EvictConnection(con, "too-many-connections-no-route");
+            evicted = true;
+        }
+    }
+    if (evicted)
+        return;
+
+    // Pass 2: If duplicate connections exist from the same IP or peer node, evict the earlier one.
+    for (int i = 0; i < CONNECTION_TABLE_SIZE; i++)
+    {
+        WeaveConnection *a = gTunServer.mConTable.mTable[i].mConnection;
+        if (a == NULL)
+            continue;
+        for (int j = i + 1; j < CONNECTION_TABLE_SIZE; j++)
+        {
+            WeaveConnection *b = gTunServer.mConTable.mTable[j].mConnection;
+            if (b == NULL)
+                continue;
+            if (a->PeerAddr == b->PeerAddr ||
+                (a->PeerNodeId != kNodeIdNotSpecified && a->PeerNodeId != 0 && a->PeerNodeId == b->PeerNodeId))
+            {
+                gTunServer.EvictConnection(a, "too-many-connections-duplicate");
+                return;
+            }
+        }
+    }
+}
+
 void WeaveTunnelServer::HandleConnectionReceived(WeaveMessageLayer *msgLayer, WeaveConnection *con)
 {
     char ipAddrStr[64];
@@ -272,6 +344,16 @@ void WeaveTunnelServer::HandleConnectionReceived(WeaveMessageLayer *msgLayer, We
         con->Close();
         con = NULL;
     }
+    else
+    {
+        WEAVE_ERROR kaErr = con->EnableKeepAlive(kTunnelKeepAliveIntervalSec, kTunnelKeepAliveProbeCount);
+        if (kaErr != WEAVE_NO_ERROR)
+        {
+            WeaveLogError(WeaveTunnel, "EnableKeepAlive failed for %s: %s\n", ipAddrStr, ErrorStr(kaErr));
+        }
+        // Reap unauthenticated/stray connections that never send TunOpenV2 within 60s.
+        con->SetIdleTimeout(kPreTunnelIdleTimeoutMs);
+    }
 }
 
 WEAVE_ERROR WeaveTunnelServer::Init (WeaveExchangeManager *exchangeMgr)
@@ -282,7 +364,7 @@ WEAVE_ERROR WeaveTunnelServer::Init (WeaveExchangeManager *exchangeMgr)
 
     MessageLayer.OnConnectionReceived = HandleConnectionReceived;
     MessageLayer.OnReceiveError = HandleMessageReceiveError;
-    MessageLayer.OnAcceptError = HandleAcceptConnectionError;
+    MessageLayer.OnAcceptError = HandleTunnelAcceptError;
 
     ExchangeMgr->RegisterUnsolicitedMessageHandler(kWeaveProfile_TunnelTest_Start,
                                                    HandleTunnelControlMsg,
@@ -829,6 +911,22 @@ void WeaveTunnelServer::HandleTunnelControlMsg (ExchangeContext *ec, const IPPac
                 if (gCurrTestNum == kTestNum_TestTunnelRestrictedRoutingOnTunnelOpen)
                 {
                     isRoutingRestricted = true;
+                }
+
+                // Evict any prior stale tunnel connection for this node before installing new routes.
+                if (ec->Con != NULL && msgInfo->SourceNodeId != kNodeIdNotSpecified && msgInfo->SourceNodeId != 0)
+                {
+                    for (int i = 0; i < CONNECTION_TABLE_SIZE; i++)
+                    {
+                        WeaveConnection *oldCon = tunServer->mConTable.mTable[i].mConnection;
+                        if (oldCon != NULL && oldCon != ec->Con && oldCon->PeerNodeId == msgInfo->SourceNodeId)
+                        {
+                            tunServer->EvictConnection(oldCon, "replaced-by-tunopen");
+                        }
+                    }
+                    // Active tunnel relies on kernel TCP keepalive (20s x 3 = ~80s) rather than app idle timeout.
+                    ec->Con->SetIdleTimeout(0);
+                    ec->Con->EnableKeepAlive(kTunnelKeepAliveIntervalSec, kTunnelKeepAliveProbeCount);
                 }
 
                 err = installRoutes(msgFabricId, tunRoute, true);

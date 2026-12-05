@@ -3,6 +3,7 @@ package com.osahum.nestguard
 import com.osahum.nestguard.data.WeavePaseCrypto
 import com.osahum.nestguard.data.WeaveProtocolHelpers
 import com.osahum.nestguard.data.WeaveSession
+import com.osahum.nestguard.data.WoBleConstants
 import com.osahum.nestguard.data.WoBleFramer
 import com.osahum.nestguard.data.WoBleRxEvent
 import org.junit.Assert.assertArrayEquals
@@ -129,6 +130,10 @@ class GuardBleProvisionerTest {
         assertEquals(WoBleRxEvent.READY, hs.event)
         assertTrue(rx.ready)
         assertEquals(6, rx.remoteWin)
+        assertEquals(247, rx.maxFrag)
+        assertTrue(rx.hasUnackedRx)
+        assertEquals(0, rx.rxLastSeq)
+        assertEquals(1, rx.rxUnacked)
 
         val payload = ByteArray(60) { it.toByte() }
         val frags = tx.encodeWeaveFrame(payload)
@@ -184,5 +189,116 @@ class GuardBleProvisionerTest {
         val fabricBytes = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(0x0011223344556677L).array()
         val ident = hexToBytes("d500000e000100") + byteArrayOf(0x27, 11) + fabricBytes + byteArrayOf(0x18)
         assertEquals(0x0011223344556677L, WeaveProtocolHelpers.parseIdentifyFabricId(ident))
+    }
+
+    @Test
+    fun identifyRequestPayloadMatches16ByteOpenWeaveSpec() {
+        assertEquals(16, WoBleConstants.IDENTIFY_REQ_PAYLOAD.size)
+        assertEquals("ffffffffffffffff00000000ffffffff", bytesToHex(WoBleConstants.IDENTIFY_REQ_PAYLOAD))
+    }
+
+    @Test
+    fun wobleHandshakeHonorsNegotiatedFragSizeAndAcksSeqZero() {
+        val framer = WoBleFramer(maxFrag = 120)
+        // Guard 1.4-7 capabilities response: ver=3, sel_frag=0x0080 (128), window=3
+        val hs = framer.handleRxPacket(byteArrayOf(0x6E, 0x6C, 0x03, 0x80.toByte(), 0x00, 0x03))
+        assertEquals(WoBleRxEvent.READY, hs.event)
+        assertEquals(128, framer.maxFrag)
+        assertEquals(3, framer.remoteWin)
+        assertTrue(framer.hasUnackedRx)
+        assertEquals(0, framer.rxLastSeq)
+        assertEquals(1, framer.rxUnacked)
+
+        val (ackSeq, ackPkt) = framer.buildStandaloneAck()
+        assertEquals(0, ackSeq)
+        assertEquals("080000", bytesToHex(ackPkt))
+        assertFalse(framer.hasUnackedRx)
+        assertEquals(0, framer.rxUnacked)
+        assertEquals(1, framer.txSeq)
+    }
+
+    @Test
+    fun wobleLazyBuildFragmentPiggybacksAckOnContinuationFragments() {
+        val tx = WoBleFramer(maxFrag = 24)
+        val rx = WoBleFramer(maxFrag = 24)
+
+        // Complete handshake on tx with frag=24, win=3 and send standalone ACK for seq 0.
+        tx.handleRxPacket(byteArrayOf(0x6E, 0x6C, 0x03, 0x18, 0x00, 0x03))
+        tx.buildStandaloneAck() // txSeq -> 1
+
+        val payload = ByteArray(60) { (it * 3).toByte() }
+        val msg = tx.prepareWeaveMessage(payload)
+
+        // First fragment has no unacked RX -> no ACK flag (0x08).
+        val f0 = tx.buildFragment(msg, 0)
+        assertEquals(0x01, f0.packet[0].toInt() and 0xFF)
+        assertEquals(1, f0.seq)
+        rx.handleRxPacket(f0.packet)
+
+        // Simulate Guard sending an ack-only packet (flags=0x08, ack=1, seq=1).
+        val ackRes = tx.handleRxPacket(byteArrayOf(0x08, 0x01, 0x01))
+        assertEquals(WoBleRxEvent.ACK, ackRes.event)
+        assertEquals(1, tx.lastAckedTx)
+        assertTrue(tx.hasUnackedRx)
+        assertEquals(1, tx.rxLastSeq)
+        assertEquals(1, tx.rxUnacked)
+        // Single ack-only packet must NOT trigger standalone ACK when remoteWin=3 (prevents ping-pong).
+        assertFalse(tx.shouldScheduleAckForAckOnly)
+
+        // Second (continuation!) fragment MUST piggyback ACK for Guard's seq 1!
+        val f1 = tx.buildFragment(msg, f0.consumed)
+        assertEquals(0x0A, f1.packet[0].toInt() and 0xFF) // 0x02 (continue) | 0x08 (ack)
+        assertEquals(1, f1.packet[1].toInt() and 0xFF) // ackNum = 1
+        assertEquals(2, f1.packet[2].toInt() and 0xFF) // txSeq = 2
+        assertFalse(tx.hasUnackedRx)
+        assertEquals(0, tx.rxUnacked)
+        rx.handleRxPacket(f1.packet)
+
+        // Finish remaining fragments and verify full reassembly.
+        var off = f0.consumed + f1.consumed
+        var assembled: ByteArray? = null
+        while (off < msg.size) {
+            val f = tx.buildFragment(msg, off)
+            off += f.consumed
+            val res = rx.handleRxPacket(f.packet)
+            if (res.event == WoBleRxEvent.FRAME) {
+                assembled = res.payload
+            }
+        }
+        assertArrayEquals(payload, assembled)
+    }
+
+    @Test
+    fun wobleAckOnlyThresholdAndSendWindowWrapAround() {
+        val framer = WoBleFramer(maxFrag = 128)
+        framer.handleRxPacket(byteArrayOf(0x6E, 0x6C, 0x03, 0x80.toByte(), 0x00, 0x03))
+        framer.buildStandaloneAck() // txSeq=1, rxUnacked=0, lastAckedTx=-1
+
+        // Initial window check (remoteWin=3, lastAckedTx=-1): seq 0,1 allowed; seq 2 blocks
+        assertTrue(framer.canSendNext(0))
+        assertTrue(framer.canSendNext(1))
+        assertFalse(framer.canSendNext(2))
+
+        // 1st ack-only packet (ack=0, seq=1): opens seq 2, does not yet fill remoteWin-1=2
+        framer.handleRxPacket(byteArrayOf(0x08, 0x00, 0x01))
+        assertTrue(framer.canSendNext(2))
+        assertFalse(framer.canSendNext(3))
+        assertFalse(framer.shouldScheduleAckForAckOnly)
+
+        // 2nd ack-only packet (ack=1, seq=2): rxUnacked == 2 >= remoteWin-1 -> schedule delayed ACK
+        framer.handleRxPacket(byteArrayOf(0x08, 0x01, 0x02))
+        assertTrue(framer.shouldScheduleAckForAckOnly)
+
+        // Sending standalone ACK resets rxUnacked and stops ping-pong
+        framer.buildStandaloneAck()
+        assertFalse(framer.shouldScheduleAckForAckOnly)
+        assertEquals(0, framer.rxUnacked)
+
+        // Wrap-around check: peer ACKs 254 -> seq 255 (diff 1) and seq 0 (diff 2) allowed, seq 1 (diff 3) blocked
+        framer.handleRxPacket(byteArrayOf(0x08, 254.toByte(), 0x03))
+        assertEquals(254, framer.lastAckedTx)
+        assertTrue(framer.canSendNext(255))
+        assertTrue(framer.canSendNext(0))
+        assertFalse(framer.canSendNext(1))
     }
 }

@@ -9,6 +9,12 @@ public enum WoBLEConstants {
     public static let c1UUIDString = "18EE2EF5-263D-4559-959F-4F9C429F9D11" // Client -> Guard (write)
     public static let c2UUIDString = "18EE2EF5-263D-4559-959F-4F9C429F9D12" // Guard -> Client (indicate/notify)
     public static let handshakeReq = Data([0x6E, 0x6C, 0x23, 0x00, 0x00, 0x00, 0xF7, 0x00, 0x06])
+    /// OpenWeave IdentifyRequestMessage (16 bytes): fabric=Any, modes=Any, vendor=0xFFFF, product=0xFFFF.
+    public static let identifyReqPayload = Data([
+        0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+        0x00, 0x00, 0x00, 0x00,
+        0xFF, 0xFF, 0xFF, 0xFF,
+    ])
 
     public static let nestVendorID: UInt16 = 0x235A
     public static let nestGuardProductID: UInt16 = 0x000C
@@ -924,43 +930,69 @@ public final class WoBLEFramer {
     public private(set) var rxExpected: Int = 0
     public private(set) var rxLastSeq: UInt8 = 0
     public private(set) var hasUnackedRx: Bool = false
+    public private(set) var rxUnacked: Int = 0
 
     public init(maxFrag: Int = 120) {
         self.maxFrag = maxFrag
     }
 
-    public func encodeWeaveFrame(_ rawWeave: Data) -> [(seq: UInt8, packet: Data)] {
+    /// True when the peer's receive window is about to fill from unacknowledged ack-only packets.
+    public var shouldScheduleAckForAckOnly: Bool {
+        hasUnackedRx && rxUnacked >= max(remoteWin - 1, 1)
+    }
+
+    public func canSendNext(seq: UInt8? = nil) -> Bool {
+        let nextSeq = Int(seq ?? txSeq)
+        let unacked: Int = if lastAckedTx < 0 {
+            nextSeq + 1
+        } else {
+            (nextSeq - lastAckedTx) & 0xFF
+        }
+        return unacked < remoteWin
+    }
+
+    public func prepareWeaveMessage(_ rawWeave: Data) -> Data {
         var msg = Data(capacity: 2 + rawWeave.count)
         appendLE(&msg, UInt16(rawWeave.count))
         msg.append(rawWeave)
+        return msg
+    }
 
+    /// Build one BTP fragment lazily at `offset`, piggybacking an ACK on any fragment if needed.
+    public func buildFragment(msg: Data, offset: Int) -> (seq: UInt8, packet: Data, consumed: Int) {
+        let first = offset == 0
+        let includeAck = hasUnackedRx
+        var flags: UInt8 = first ? 0x01 : 0x02
+        if includeAck { flags |= 0x08 }
+        let hdrSize = 1 + (includeAck ? 1 : 0) + 1 + (first ? 2 : 0)
+        let chunkLen = max(1, min(maxFrag - hdrSize, msg.count - offset))
+        if offset + chunkLen >= msg.count { flags |= 0x04 }
+
+        var frag = Data(capacity: hdrSize + chunkLen)
+        frag.append(flags)
+        if includeAck {
+            frag.append(rxLastSeq)
+            hasUnackedRx = false
+            rxUnacked = 0
+        }
+        let seq = txSeq
+        frag.append(seq)
+        txSeq = txSeq &+ 1
+        if first {
+            appendLE(&frag, UInt16(msg.count))
+        }
+        frag.append(msg[offset..<(offset + chunkLen)])
+        return (seq, frag, chunkLen)
+    }
+
+    public func encodeWeaveFrame(_ rawWeave: Data) -> [(seq: UInt8, packet: Data)] {
+        let msg = prepareWeaveMessage(rawWeave)
         var packets: [(UInt8, Data)] = []
         var offset = 0
-        var first = true
         while offset < msg.count {
-            let includeAck = first && hasUnackedRx
-            var flags: UInt8 = first ? 0x01 : 0x02
-            if includeAck { flags |= 0x08 }
-            let hdrSize = 1 + (includeAck ? 1 : 0) + 1 + (first ? 2 : 0)
-            let chunkLen = max(1, min(maxFrag - hdrSize, msg.count - offset))
-            if offset + chunkLen >= msg.count { flags |= 0x04 }
-
-            var frag = Data(capacity: hdrSize + chunkLen)
-            frag.append(flags)
-            if includeAck {
-                frag.append(rxLastSeq)
-                hasUnackedRx = false
-            }
-            let seq = txSeq
-            frag.append(seq)
-            txSeq = txSeq &+ 1
-            if first {
-                appendLE(&frag, UInt16(msg.count))
-            }
-            frag.append(msg[offset..<(offset + chunkLen)])
-            packets.append((seq, frag))
-            offset += chunkLen
-            first = false
+            let frag = buildFragment(msg: msg, offset: offset)
+            packets.append((frag.seq, frag.packet))
+            offset += frag.consumed
         }
         return packets
     }
@@ -969,6 +1001,7 @@ public final class WoBLEFramer {
         let seq = txSeq
         txSeq = txSeq &+ 1
         hasUnackedRx = false
+        rxUnacked = 0
         return (seq, Data([0x08, rxLastSeq, seq]))
     }
 
@@ -979,6 +1012,15 @@ public final class WoBLEFramer {
         }
         if !ready && bytes.count == 6 && bytes[0] == 0x6E && bytes[1] == 0x6C {
             remoteWin = max(Int(bytes[5]), 2)
+            let selFrag = Int(readLE16(bytes, 3))
+            if selFrag >= 20 {
+                maxFrag = selFrag
+            }
+            // BTP: the handshake response counts as the Guard's sequence number 0
+            // and must be acknowledged by the central.
+            rxLastSeq = 0
+            hasUnackedRx = true
+            rxUnacked = 1
             ready = true
             return WoBLERxResult(event: .ready, payload: packet, needsImmediateAck: false)
         }
@@ -1002,6 +1044,7 @@ public final class WoBLEFramer {
         idx += 1
         rxLastSeq = seq
         hasUnackedRx = true
+        rxUnacked += 1
         let isData = (flags & 0x07) != 0
         if !isData {
             return WoBLERxResult(event: .ack, payload: nil, needsImmediateAck: false)

@@ -624,7 +624,7 @@ SETUP_PORTAL_HTML = """<!doctype html>
             <div id="guardIpRow" class="hidden">
               <label for="guardIp">Guard IP Address</label>
               <input id="guardIp" type="text" inputmode="decimal" placeholder="192.168.1.100" autocomplete="off">
-              <p class="hint">Check your router's connected devices list and look for “Nest”.</p>
+              <p class="hint">Check your router's connected devices list for “Nest”, or match MAC <code>18:b4:30:</code> + the last 6 hex characters of the Guard Node ID.</p>
             </div>
             <p id="scanMsg" class="hint"></p>
 
@@ -768,7 +768,7 @@ SETUP_PORTAL_HTML = """<!doctype html>
             </svg>
             <div>
               <strong>Prepare Nest Detect for Pairing</strong>
-              <p>Pull the battery tab (or hold the button for ~10 seconds to factory-reset) until the light ring <strong>pulses blue</strong>. Keep Nest Detect near Nest Guard and enter its 6-character Entry Key below.</p>
+              <p>Pull the battery tab on a new Detect — or to factory-reset a previously paired Detect, hold its button for <strong>~15 seconds</strong> until the ring turns <strong>solid yellow</strong> (releasing around 10s only restarts it), then wait for it to <strong>pulse blue</strong>. Keep Nest Detect near Nest Guard and enter its 6-character Entry Key below.</p>
             </div>
           </div>
 
@@ -862,14 +862,14 @@ SETUP_PORTAL_HTML = """<!doctype html>
                 <a class="dl-card" href="https://github.com/osahum/nest-secure-resurrection/releases/latest" target="_blank" rel="noopener noreferrer">
                   <div>
                     <strong>Android App (APK)</strong>
-                    <span>NestSecureResurrection-v1.1.1.apk</span>
+                    <span>NestSecureResurrection-v1.1.2.apk</span>
                   </div>
                   <span class="pill accent">Download</span>
                 </a>
                 <a class="dl-card" href="https://github.com/osahum/nest-secure-resurrection/releases/latest" target="_blank" rel="noopener noreferrer">
                   <div>
                     <strong>iOS App (IPA)</strong>
-                    <span>NestSecureResurrection-v1.1.1.ipa</span>
+                    <span>NestSecureResurrection-v1.1.2.ipa</span>
                   </div>
                   <span class="pill accent">Download</span>
                 </a>
@@ -2217,6 +2217,34 @@ class WoBleFramerJS {
     this.rxExpected = 0;
     this.rxLastSeq = 0;
     this.hasUnackedRx = false;
+    this.rxUnacked = 0;
+  }
+
+  buildFragment(msg, offset) {
+    const first = offset === 0;
+    const includeAck = this.hasUnackedRx;
+    let flags = first ? 0x01 : 0x02;
+    if (includeAck) flags |= 0x08;
+    const hdrSize = 1 + (includeAck ? 1 : 0) + 1 + (first ? 2 : 0);
+    const chunkLen = Math.min(this.maxFrag - hdrSize, msg.length - offset);
+    if (offset + chunkLen >= msg.length) flags |= 0x04;
+    const frag = new Uint8Array(hdrSize + chunkLen);
+    let idx = 0;
+    frag[idx++] = flags;
+    if (includeAck) {
+      frag[idx++] = this.rxLastSeq;
+      this.hasUnackedRx = false;
+      this.rxUnacked = 0;
+    }
+    const seq = this.txSeq;
+    frag[idx++] = seq;
+    this.txSeq = (this.txSeq + 1) & 0xFF;
+    if (first) {
+      new DataView(frag.buffer).setUint16(idx, msg.length, true);
+      idx += 2;
+    }
+    frag.set(msg.subarray(offset, offset + chunkLen), idx);
+    return { seq, pkt: frag, chunkLen };
   }
 
   encodeWeaveFrame(rawWeave) {
@@ -2225,32 +2253,10 @@ class WoBleFramerJS {
     msg.set(rawWeave, 2);
     const packets = [];
     let offset = 0;
-    let first = true;
     while (offset < msg.length) {
-      const includeAck = first && this.hasUnackedRx;
-      let flags = first ? 0x01 : 0x02;
-      if (includeAck) flags |= 0x08;
-      const hdrSize = 1 + (includeAck ? 1 : 0) + 1 + (first ? 2 : 0);
-      const chunkLen = Math.min(this.maxFrag - hdrSize, msg.length - offset);
-      if (offset + chunkLen >= msg.length) flags |= 0x04;
-      const frag = new Uint8Array(hdrSize + chunkLen);
-      let idx = 0;
-      frag[idx++] = flags;
-      if (includeAck) {
-        frag[idx++] = this.rxLastSeq;
-        this.hasUnackedRx = false;
-      }
-      const seq = this.txSeq;
-      frag[idx++] = seq;
-      this.txSeq = (this.txSeq + 1) & 0xFF;
-      if (first) {
-        new DataView(frag.buffer).setUint16(idx, msg.length, true);
-        idx += 2;
-      }
-      frag.set(msg.subarray(offset, offset + chunkLen), idx);
-      packets.push({ seq, pkt: frag });
+      const { seq, pkt, chunkLen } = this.buildFragment(msg, offset);
+      packets.push({ seq, pkt });
       offset += chunkLen;
-      first = false;
     }
     return packets;
   }
@@ -2259,6 +2265,7 @@ class WoBleFramerJS {
     const seq = this.txSeq;
     this.txSeq = (this.txSeq + 1) & 0xFF;
     this.hasUnackedRx = false;
+    this.rxUnacked = 0;
     return { seq, pkt: new Uint8Array([0x08, this.rxLastSeq, seq]) };
   }
 
@@ -2266,6 +2273,11 @@ class WoBleFramerJS {
     if (!val || !val.length) return { event: "ack", payload: null, needsAck: false };
     if (!this.ready && val.length === 6 && val[0] === 0x6E && val[1] === 0x6C) {
       this.remoteWin = Math.max(val[5], 2);
+      const selFrag = val[3] | (val[4] << 8);
+      if (selFrag >= 20) this.maxFrag = selFrag;
+      this.rxLastSeq = 0;
+      this.hasUnackedRx = true;
+      this.rxUnacked = 1;
       this.ready = true;
       return { event: "ready", payload: val, needsAck: false };
     }
@@ -2283,6 +2295,7 @@ class WoBleFramerJS {
     const seq = val[idx++];
     this.rxLastSeq = seq;
     this.hasUnackedRx = true;
+    this.rxUnacked += 1;
     if ((flags & 0x07) === 0) return { event: "ack", payload: null, needsAck: false };
     if (flags & 0x01) {
       if (idx + 2 > val.length) return { event: "frag", payload: null, needsAck: false };
@@ -2312,7 +2325,25 @@ class WebBleWoBleTransport {
     this._rxWaiters = [];
     this._ackWaiters = [];
     this._readyResolve = null;
+    this._readyReject = null;
+    this._readyTimer = null;
+    this._disconnected = false;
     this._onC2Bound = (ev) => this._onC2(ev);
+    this._onDiscBound = () => this._onDisconnect();
+  }
+
+  _onDisconnect() {
+    this._disconnected = true;
+    const discErr = new Error("Nest Guard disconnected over Bluetooth.");
+    if (this._readyTimer) { clearTimeout(this._readyTimer); this._readyTimer = null; }
+    if (this._readyReject) {
+      const rej = this._readyReject;
+      this._readyResolve = null;
+      this._readyReject = null;
+      rej(discErr);
+    }
+    while (this._ackWaiters.length) this._ackWaiters.shift()(discErr);
+    while (this._rxWaiters.length) this._rxWaiters.shift()(null, discErr);
   }
 
   _enqueueWrite(bytes) {
@@ -2324,22 +2355,63 @@ class WebBleWoBleTransport {
     return this._writeChain;
   }
 
+  _sendAckNow() {
+    if (!this.framer.hasUnackedRx || this._disconnected) return Promise.resolve();
+    return this._enqueueWrite(this.framer.buildStandaloneAck().pkt);
+  }
+
+  _scheduleDelayedAck(expSeq) {
+    setTimeout(() => {
+      if (this.framer.hasUnackedRx && this.framer.rxLastSeq === expSeq && !this._disconnected) {
+        this._enqueueWrite(this.framer.buildStandaloneAck().pkt).catch(() => {});
+      }
+    }, 150);
+  }
+
   async connect() {
+    if (this.device && this.device.addEventListener) {
+      this.device.addEventListener("gattserverdisconnected", this._onDiscBound);
+    }
     const server = await this.device.gatt.connect();
     const svc = await server.getPrimaryService(WOBLE_SVC_UUID);
     this.c1 = await svc.getCharacteristic(WOBLE_C1_UUID);
     this.c2 = await svc.getCharacteristic(WOBLE_C2_UUID);
     const readyPromise = new Promise((resolve, reject) => {
-      this._readyResolve = resolve;
-      setTimeout(() => reject(new Error("Timed out waiting for Nest Guard WoBLE handshake.")), 15000);
+      this._readyResolve = () => {
+        if (this._readyTimer) { clearTimeout(this._readyTimer); this._readyTimer = null; }
+        this._readyResolve = null;
+        this._readyReject = null;
+        resolve();
+      };
+      this._readyReject = (err) => {
+        if (this._readyTimer) { clearTimeout(this._readyTimer); this._readyTimer = null; }
+        this._readyResolve = null;
+        this._readyReject = null;
+        reject(err);
+      };
+      this._readyTimer = setTimeout(() => {
+        if (this._readyReject) this._readyReject(new Error("Timed out waiting for Nest Guard WoBLE handshake."));
+      }, 15000);
     });
+    // Prevent unhandled rejection if write/startNotifications throws before readyPromise is awaited.
+    readyPromise.catch(() => {});
     this.c2.addEventListener("characteristicvaluechanged", this._onC2Bound);
-    await this.c2.startNotifications();
-    await this._enqueueWrite(WOBLE_HANDSHAKE_REQ);
-    await readyPromise;
+    try {
+      // BTP on Nest Guard 1.4-7 requires writing the capabilities request to C1
+      // BEFORE enabling indications on C2.
+      await this._enqueueWrite(WOBLE_HANDSHAKE_REQ);
+      await this.c2.startNotifications();
+      await readyPromise;
+    } finally {
+      if (this._readyTimer) { clearTimeout(this._readyTimer); this._readyTimer = null; }
+      this._readyResolve = null;
+      this._readyReject = null;
+    }
+    await this._sendAckNow();
   }
 
   async close() {
+    try { if (this.device && this.device.removeEventListener) this.device.removeEventListener("gattserverdisconnected", this._onDiscBound); } catch (_) {}
     try { if (this.c2) this.c2.removeEventListener("characteristicvaluechanged", this._onC2Bound); } catch (_) {}
     try { if (this.device && this.device.gatt && this.device.gatt.connected) this.device.gatt.disconnect(); } catch (_) {}
   }
@@ -2348,64 +2420,85 @@ class WebBleWoBleTransport {
     const dv = ev.target.value;
     const data = new Uint8Array(dv.buffer.slice(dv.byteOffset, dv.byteOffset + dv.byteLength));
     const res = this.framer.handleRxPacket(data);
-    while (this._ackWaiters.length) this._ackWaiters.shift()();
+    while (this._ackWaiters.length) this._ackWaiters.shift()(null);
     if (res.event === "ready") {
       if (this._readyResolve) { const r = this._readyResolve; this._readyResolve = null; r(); }
     } else if (res.event === "frame" && res.payload) {
-      if (this._rxWaiters.length) this._rxWaiters.shift()(res.payload);
+      if (this._rxWaiters.length) this._rxWaiters.shift()(res.payload, null);
       else this._rxQueue.push(res.payload);
-      const expSeq = this.framer.rxLastSeq;
-      setTimeout(() => {
-        if (this.framer.hasUnackedRx && this.framer.rxLastSeq === expSeq) {
-          this._enqueueWrite(this.framer.buildStandaloneAck().pkt).catch(() => {});
-        }
-      }, 150);
+      this._scheduleDelayedAck(this.framer.rxLastSeq);
     } else if (res.needsAck) {
-      if (this.framer.hasUnackedRx) {
-        this._enqueueWrite(this.framer.buildStandaloneAck().pkt).catch(() => {});
-      }
+      this._sendAckNow().catch(() => {});
+    } else if (res.event === "ack" && this.framer.hasUnackedRx && this.framer.rxUnacked >= Math.max(this.framer.remoteWin - 1, 1)) {
+      this._scheduleDelayedAck(this.framer.rxLastSeq);
     }
   }
 
   async sendFrame(rawWeave) {
-    const packets = this.framer.encodeWeaveFrame(rawWeave);
-    for (const { seq, pkt } of packets) {
+    const msg = new Uint8Array(2 + rawWeave.length);
+    new DataView(msg.buffer).setUint16(0, rawWeave.length, true);
+    msg.set(rawWeave, 2);
+    let offset = 0;
+    while (offset < msg.length) {
+      const seq = this.framer.txSeq;
       while (true) {
+        if (this._disconnected) throw new Error("Nest Guard disconnected over Bluetooth.");
         const unacked = this.framer.lastAckedTx < 0
           ? (seq + 1)
           : ((seq - this.framer.lastAckedTx) & 0xFF);
         if (unacked < this.framer.remoteWin) break;
-        await new Promise((resolve) => {
-          const t = setTimeout(resolve, 2000);
-          this._ackWaiters.push(() => { clearTimeout(t); resolve(); });
+        await new Promise((resolve, reject) => {
+          const onAck = (err) => {
+            clearTimeout(t);
+            if (err) reject(err);
+            else resolve();
+          };
+          const t = setTimeout(() => {
+            const idx = this._ackWaiters.indexOf(onAck);
+            if (idx >= 0) this._ackWaiters.splice(idx, 1);
+            reject(new Error("Timed out waiting for Nest Guard BTP acknowledgement."));
+          }, 10000);
+          this._ackWaiters.push(onAck);
         });
       }
+      const { pkt, chunkLen } = this.framer.buildFragment(msg, offset);
+      offset += chunkLen;
       await this._enqueueWrite(pkt);
     }
   }
 
   waitRx(timeoutMs = 15000) {
     if (this._rxQueue.length) return Promise.resolve(this._rxQueue.shift());
+    if (this._disconnected) return Promise.reject(new Error("Nest Guard disconnected over Bluetooth."));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const idx = this._rxWaiters.indexOf(onMsg);
         if (idx >= 0) this._rxWaiters.splice(idx, 1);
         reject(new Error("Timed out waiting for Nest Guard over Bluetooth."));
       }, timeoutMs);
-      const onMsg = (payload) => { clearTimeout(timer); resolve(payload); };
+      const onMsg = (payload, err) => {
+        clearTimeout(timer);
+        if (err) reject(err);
+        else resolve(payload);
+      };
       this._rxWaiters.push(onMsg);
     });
   }
 }
 
-async function discoverNodeIdOverWoBle(transport) {
-  const probe = new WeaveSessionJS(0x99n, 0xFFFFFFFFFFFFFFFFn, 0x2001);
+function buildIdentifyRequestPayload() {
   const criteria = new Uint8Array(16);
   const cdv = new DataView(criteria.buffer);
   cdv.setBigUint64(0, 0xFFFFFFFFFFFFFFFFn, true);
   cdv.setUint32(8, 0, true);
   cdv.setUint16(12, 0xFFFF, true);
   cdv.setUint16(14, 0xFFFF, true);
+  return criteria;
+}
+
+async function discoverNodeIdOverWoBle(transport) {
+  const probe = new WeaveSessionJS(0x99n, 0xFFFFFFFFFFFFFFFFn, 0x2001);
+  const criteria = buildIdentifyRequestPayload();
   const eid = probe.nextEid();
   await transport.sendFrame(probe.encodePlain(0x0000000E, 1, criteria, eid, 0xFFFFFFFFFFFFFFFFn));
   const raw = await transport.waitRx(6000);
@@ -2614,11 +2707,11 @@ async function runWebBleProvision() {
     await executeBleWeaveRequest(transport, session, "Echo", 0x00000001, 1, new TextEncoder().encode("hello"));
 
     let fabricId = await runStep(prog, "Check Weave Fabric on Nest Guard", async () => {
-      const ident = await executeBleWeaveRequest(transport, session, "Identify", 0x0000000E, 1, new Uint8Array(0));
+      const ident = await executeBleWeaveRequest(transport, session, "Identify", 0x0000000E, 1, buildIdentifyRequestPayload());
       let fid = parseIdentifyDescriptor(ident.body).fabricId;
       if (fid === 0n) {
         await executeBleWeaveRequest(transport, session, "CreateFabric", 0x00000005, 1, new Uint8Array(0));
-        const ident2 = await executeBleWeaveRequest(transport, session, "Identify", 0x0000000E, 1, new Uint8Array(0));
+        const ident2 = await executeBleWeaveRequest(transport, session, "Identify", 0x0000000E, 1, buildIdentifyRequestPayload());
         fid = parseIdentifyDescriptor(ident2.body).fabricId;
       }
       return fid;

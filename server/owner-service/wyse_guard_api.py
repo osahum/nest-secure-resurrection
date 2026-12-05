@@ -875,18 +875,18 @@ def save_settings_with_users(
 
 
 def _build_arm_command_args_hex(mode_val: int, user_id_hex: str) -> str:
-    """Encode Weave 0x235a0303 CustomCommandRequest args: {1: arm_mode, 2: {1: 4 (remote app), 2: 10B user ResourceId}}."""
+    """Encode Weave 0x235a0303 CustomCommandRequest args: {1: arm_mode, 2: {1: 5 (remote app), 2: 10B user ResourceId}}."""
     uid_int = int(user_id_hex, 16)
     res_blob = (2).to_bytes(2, "little") + uid_int.to_bytes(8, "little")
-    return f"152401{mode_val:02x}350224010430020a{res_blob.hex()}1818"
+    return f"152401{mode_val:02x}350224010530020a{res_blob.hex()}1818"
 
 
 def _build_panic_command_args_hex(trigger: bool, user_id_hex: str) -> str:
-    """Encode Weave 0x235a0307 PanicAlarmRequest args: {1: target_state (3=ALARMING, 1=NOT_ALARMING), 2: {1: 4, 2: 10B user ResourceId}}."""
+    """Encode Weave 0x235a0307 PanicAlarmRequest args: {1: target_state (3=ALARMING, 1=NOT_ALARMING), 2: {1: 5 (remote app), 2: 10B user ResourceId}}."""
     target_state = 3 if trigger else 1
     uid_int = int(user_id_hex, 16)
     res_blob = (2).to_bytes(2, "little") + uid_int.to_bytes(8, "little")
-    return f"152401{target_state:02x}350224010430020a{res_blob.hex()}1818"
+    return f"152401{target_state:02x}350224010530020a{res_blob.hex()}1818"
 
 
 def _build_motion_test_args_hex(enabled: bool) -> str:
@@ -917,9 +917,11 @@ def _format_event_record(ev: dict[str, Any], user_by_uid: dict[str, str]) -> dic
     ev_type = int(ev.get("event_type") or 0)
 
     if pid == "0x235a0303":
-        # Security arm transition event
+        # event_type 2 on 0x235a0303 is exit-delay timer state (1=idle, 2=active), not an arm/disarm transition.
+        if ev_type == 2:
+            return None
         mode_code = data.get("1")
-        state_code = data.get("5") or data.get("6")
+        state_code = data.get("6") if data.get("6") is not None else data.get("5")
         if not isinstance(mode_code, int) or mode_code not in ARM_MODE_WIRE_TO_NAME:
             return None
         actor_obj = data.get("3") if isinstance(data.get("3"), dict) else {}
@@ -1992,6 +1994,7 @@ def decode_detects_state(
             elif ftype in (3, 6):
                 rec["open_close_state"] = "CLOSED"
             elif ftype == 7:
+                rec["guard_online"] = True
                 ev_ts = ev.get("timestamp_ms")
                 ev_ep = (ev_ts / 1000.0) if (isinstance(ev_ts, int) and ev_ts > 1_000_000_000_000) else _parse_utc_epoch(ev.get("ts_utc"))
                 if ev_ep is not None:
@@ -2045,12 +2048,14 @@ def decode_detects_state(
         button_state = "UP"
         button_presses = 0
 
-        packets: list[dict[str, Any]] = []
-        for arr_key in ("initial_notifys", "recent_deltas"):
+        by_seq: dict[int, dict[str, Any]] = {}
+        for arr_key in ("initial_notifys", "latest_trait_packets", "recent_deltas"):
             arr = live.get(arr_key)
             if isinstance(arr, list):
-                packets.extend(p for p in arr if isinstance(p, dict) and p.get("hex"))
-        packets.sort(key=lambda p: int(p.get("seq") or 0))
+                for p in arr:
+                    if isinstance(p, dict) and p.get("hex"):
+                        by_seq[int(p.get("seq") or 0)] = p
+        packets: list[dict[str, Any]] = [by_seq[s] for s in sorted(by_seq.keys())]
 
         for pkt in packets:
             try:

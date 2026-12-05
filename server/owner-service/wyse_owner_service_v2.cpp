@@ -531,6 +531,7 @@ struct WdmLiveState {
     bool counterSubConfirmed = false;
     uint64_t nextSeq = 1;
     std::vector<WdmPacketRecord> initialNotifys;
+    std::map<std::string, WdmPacketRecord> latestTraitPackets;
     std::deque<WdmPacketRecord> recentDeltas;
     bool hasSettingsPush = false;
     std::string lastSettingsPushUtc;
@@ -564,6 +565,7 @@ struct DetectWdmState {
     bool counterSubConfirmed = false;
     uint64_t nextSeq = 1;
     std::vector<WdmPacketRecord> initialNotifys;
+    std::map<std::string, WdmPacketRecord> latestTraitPackets;
     std::deque<WdmPacketRecord> recentDeltas;
     uint32_t lastSettingsAckProfile = 0;
     uint16_t lastSettingsAckCode = 0;
@@ -745,6 +747,139 @@ static void WritePacketDequeJson(FILE *f, const std::deque<WdmPacketRecord> &ite
     fputs("]", f);
 }
 
+static void ExtractWdmDataTraitKeys(PacketBuffer *payload, std::vector<std::string> &outKeys)
+{
+    outKeys.clear();
+    if (!payload || payload->DataLength() == 0)
+        return;
+
+    TLVReader root;
+    root.Init(payload);
+    if (root.Next() != WEAVE_NO_ERROR || root.GetType() != kTLVType_Structure)
+        return;
+    TLVType rootType;
+    if (root.EnterContainer(rootType) != WEAVE_NO_ERROR)
+        return;
+
+    while (root.Next() == WEAVE_NO_ERROR)
+    {
+        if (root.GetTag() != ContextTag(10) || root.GetType() != kTLVType_Array)
+            continue;
+        TLVType dataListType;
+        if (root.EnterContainer(dataListType) != WEAVE_NO_ERROR)
+            break;
+
+        while (root.Next() == WEAVE_NO_ERROR)
+        {
+            if (root.GetType() != kTLVType_Structure)
+                continue;
+            TLVType elemType;
+            if (root.EnterContainer(elemType) != WEAVE_NO_ERROR)
+                continue;
+
+            bool hasProfile = false;
+            uint32_t profileId = 0;
+            std::string subPath;
+            bool hasData = false;
+
+            while (root.Next() == WEAVE_NO_ERROR)
+            {
+                uint64_t etag = root.GetTag();
+                if (etag == ContextTag(1) && root.GetType() == kTLVType_Path)
+                {
+                    TLVType pathType;
+                    if (root.EnterContainer(pathType) == WEAVE_NO_ERROR)
+                    {
+                        int pIdx = 0;
+                        while (root.Next() == WEAVE_NO_ERROR)
+                        {
+                            uint64_t ptag = root.GetTag();
+                            if (pIdx == 0 && ptag == ContextTag(1) && root.GetType() == kTLVType_Structure)
+                            {
+                                TLVType instType;
+                                if (root.EnterContainer(instType) == WEAVE_NO_ERROR)
+                                {
+                                    while (root.Next() == WEAVE_NO_ERROR)
+                                    {
+                                        if (root.GetTag() == ContextTag(2))
+                                        {
+                                            if (root.GetType() == kTLVType_UnsignedInteger)
+                                            {
+                                                if (root.Get(profileId) == WEAVE_NO_ERROR)
+                                                    hasProfile = true;
+                                            }
+                                            else if (root.GetType() == kTLVType_Array)
+                                            {
+                                                TLVType profArrType;
+                                                if (root.EnterContainer(profArrType) == WEAVE_NO_ERROR)
+                                                {
+                                                    if (root.Next() == WEAVE_NO_ERROR &&
+                                                        root.GetType() == kTLVType_UnsignedInteger &&
+                                                        root.Get(profileId) == WEAVE_NO_ERROR)
+                                                    {
+                                                        hasProfile = true;
+                                                    }
+                                                    root.ExitContainer(profArrType);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    root.ExitContainer(instType);
+                                }
+                            }
+                            else if (IsContextTag(ptag))
+                            {
+                                char buf[24];
+                                snprintf(buf, sizeof(buf), "/%u", static_cast<unsigned>(TagNumFromTag(ptag)));
+                                subPath += buf;
+                            }
+                            pIdx++;
+                        }
+                        root.ExitContainer(pathType);
+                    }
+                }
+                else if (etag == ContextTag(10))
+                {
+                    hasData = true;
+                }
+            }
+            root.ExitContainer(elemType);
+
+            if (hasProfile && hasData)
+            {
+                char keyBuf[64];
+                snprintf(keyBuf, sizeof(keyBuf), "%08x%s", profileId, subPath.c_str());
+                outKeys.push_back(std::string(keyBuf));
+            }
+        }
+        root.ExitContainer(dataListType);
+        break;
+    }
+    root.ExitContainer(rootType);
+}
+
+static void WriteLatestTraitPacketsJson(FILE *f, const std::map<std::string, WdmPacketRecord> &byTrait)
+{
+    std::map<uint64_t, const WdmPacketRecord *> bySeq;
+    for (std::map<std::string, WdmPacketRecord>::const_iterator it = byTrait.begin(); it != byTrait.end(); ++it)
+    {
+        bySeq[it->second.seq] = &(it->second);
+    }
+    fputs("[", f);
+    bool first = true;
+    for (std::map<uint64_t, const WdmPacketRecord *>::const_iterator it = bySeq.begin(); it != bySeq.end(); ++it)
+    {
+        if (!first)
+            fputs(", ", f);
+        first = false;
+        const WdmPacketRecord *rec = it->second;
+        fprintf(f, "{\"seq\": %llu, \"ts_utc\": \"%s\", \"hex\": \"%s\"}",
+                static_cast<unsigned long long>(rec->seq),
+                rec->tsUtc.c_str(), rec->hex.c_str());
+    }
+    fputs("]", f);
+}
+
 static void WriteWdmLiveStateJson()
 {
     const char *path = getenv("WYSE_WDM_STATE_PATH");
@@ -780,6 +915,8 @@ static void WriteWdmLiveStateJson()
     fprintf(f, "  \"counter_sub_confirmed\": %s,\n", gLiveState.counterSubConfirmed ? "true" : "false");
     fprintf(f, "  \"initial_notifys\": ");
     WritePacketArrayJson(f, gLiveState.initialNotifys);
+    fprintf(f, ",\n  \"latest_trait_packets\": ");
+    WriteLatestTraitPacketsJson(f, gLiveState.latestTraitPackets);
     fprintf(f, ",\n  \"recent_deltas\": ");
     WritePacketDequeJson(f, gLiveState.recentDeltas);
     if (gLiveState.hasSettingsPush)
@@ -853,6 +990,8 @@ static void WriteDetectsWdmStateJson()
         fprintf(f, "      \"subscribe_req_hex\": \"%s\",\n", d.subscribeReqHex.c_str());
         fprintf(f, "      \"initial_notifys\": ");
         WritePacketArrayJson(f, d.initialNotifys);
+        fprintf(f, ",\n      \"latest_trait_packets\": ");
+        WriteLatestTraitPacketsJson(f, d.latestTraitPackets);
         fprintf(f, ",\n      \"recent_deltas\": ");
         WritePacketDequeJson(f, d.recentDeltas);
         fprintf(f, "\n    }");
@@ -1811,6 +1950,22 @@ exit:
     return err;
 }
 
+static const size_t kDetectsPerSettingsPart = 4U;
+
+static int GetServiceSettingsPartCount(const GuardSettingsConfig &cfg)
+{
+    std::set<uint64_t> activePeerIds;
+    for (size_t di = 0; di < cfg.detects.size(); ++di)
+    {
+        if (cfg.detects[di].nodeId != 0ULL)
+            activePeerIds.insert(cfg.detects[di].nodeId);
+    }
+    if (activePeerIds.size() <= kDetectsPerSettingsPart)
+        return 3;
+    const size_t extra = activePeerIds.size() - kDetectsPerSettingsPart;
+    return 3 + static_cast<int>((extra + kDetectsPerSettingsPart - 1U) / kDetectsPerSettingsPart);
+}
+
 static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t subId, uint64_t guardNodeId,
                                                    const GuardSettingsConfig &cfg, uint64_t dataVer, size_t &traitCountOut,
                                                    int part = 0)
@@ -2291,7 +2446,7 @@ static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t 
 
     }
 
-    if (part == 0 || part == 1)
+    if (part == 0 || part == 3)
     {
 
     {
@@ -2358,9 +2513,18 @@ static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t 
         traitCountOut++;
     }
 
-    for (std::set<uint64_t>::const_iterator peerIt = activePeerIds.begin();
-         peerIt != activePeerIds.end(); ++peerIt)
+    }
+
+    if (part == 0 || part >= 3)
     {
+    const size_t peerStart = (part >= 3) ? static_cast<size_t>(part - 3) * kDetectsPerSettingsPart : 0U;
+    const size_t peerEnd = (part >= 3) ? (peerStart + kDetectsPerSettingsPart) : activePeerIds.size();
+    size_t peerIdx = 0U;
+    for (std::set<uint64_t>::const_iterator peerIt = activePeerIds.begin();
+         peerIt != activePeerIds.end(); ++peerIt, ++peerIdx)
+    {
+        if (peerIdx < peerStart || peerIdx >= peerEnd)
+            continue;
         const DetectSettingsEntry dcfg = FindDetectSettings(cfg, *peerIt);
         err = WriteDetectLocatedSettingsTrait(writer, *peerIt, dcfg, dataVer, traitCountOut);
         SuccessOrExit(err);
@@ -2731,22 +2895,27 @@ static void HandleWdmInboundSubNotifyTimeout(ExchangeContext *ec);
 static void HandleWdmInboundSubNotifyAck(ExchangeContext *ec, const IPPacketInfo *, const WeaveMessageInfo *,
                                          uint32_t profileId, uint8_t msgType, PacketBuffer *payload)
 {
+    char phaseBuf[24];
+    snprintf(phaseBuf, sizeof(phaseBuf), "initial-p%d", gPendingInboundSub.notifyPart);
     RecordSettingsAckStatus(profileId, msgType, payload, gPendingInboundSub.pendingCfg,
-                            gPendingInboundSub.pendingVer,
-                            gPendingInboundSub.notifyPart == 1 ? "initial-p1" : "initial-p2");
+                            gPendingInboundSub.pendingVer, phaseBuf);
     if (payload)
         PacketBuffer::Free(payload);
-    if (gPendingInboundSub.notifyPart == 1 && ec)
+    const int totalParts = GetServiceSettingsPartCount(gPendingInboundSub.pendingCfg);
+    if (gPendingInboundSub.notifyPart < totalParts && ec)
     {
-        gPendingInboundSub.notifyPart = 2;
-        PacketBuffer *p2Buf = PacketBuffer::New();
-        size_t p2Traits = 0;
-        if (p2Buf &&
-            BuildServiceSettingsNotification(p2Buf, gPendingInboundSub.subId, gPendingInboundSub.guardNodeId,
-                                             gPendingInboundSub.pendingCfg, gPendingInboundSub.pendingVer,
-                                             p2Traits, 2) == WEAVE_NO_ERROR)
+        gPendingInboundSub.notifyPart++;
+        const int nextPart = gPendingInboundSub.notifyPart;
+        PacketBuffer *pNextBuf = PacketBuffer::New();
+        size_t pNextTraits = 0;
+        WEAVE_ERROR buildErr = pNextBuf
+            ? BuildServiceSettingsNotification(pNextBuf, gPendingInboundSub.subId, gPendingInboundSub.guardNodeId,
+                                               gPendingInboundSub.pendingCfg, gPendingInboundSub.pendingVer,
+                                               pNextTraits, nextPart)
+            : WEAVE_ERROR_NO_MEMORY;
+        if (pNextBuf && buildErr == WEAVE_NO_ERROR)
         {
-            uint16_t p2Len = p2Buf->DataLength();
+            uint16_t pNextLen = pNextBuf->DataLength();
             ec->OnMessageReceived = HandleWdmInboundSubNotifyAck;
             ec->OnResponseTimeout = HandleWdmInboundSubNotifyTimeout;
             ec->ResponseTimeout = 5000U;
@@ -2754,19 +2923,25 @@ static void HandleWdmInboundSubNotifyAck(ExchangeContext *ec, const IPPacketInfo
             FabricState.LocalNodeId = gPendingInboundSub.targetDst;
             uint16_t sendFlags = ((ec->Con != NULL) ? 0U : ExchangeContext::kSendFlag_RequestAck) |
                                  ExchangeContext::kSendFlag_ExpectResponse;
-            WEAVE_ERROR p2Err = ec->SendMessage(kWeaveProfile_WDM, 0x28U, p2Buf, sendFlags);
+            WEAVE_ERROR pNextErr = ec->SendMessage(kWeaveProfile_WDM, 0x28U, pNextBuf, sendFlags);
             FabricState.LocalNodeId = savedNodeId;
-            printf("WDM settings initial-p2 notify sent traits=%zu len=%u subId=0x%016llx ver=%llu err=%d\n",
-                   p2Traits, static_cast<unsigned>(p2Len),
+            printf("WDM settings initial-p%d notify sent traits=%zu len=%u subId=0x%016llx ver=%llu err=%d\n",
+                   nextPart, pNextTraits, static_cast<unsigned>(pNextLen),
                    static_cast<unsigned long long>(gPendingInboundSub.subId),
-                   static_cast<unsigned long long>(gPendingInboundSub.pendingVer), p2Err);
+                   static_cast<unsigned long long>(gPendingInboundSub.pendingVer), pNextErr);
             fflush(stdout);
-            if (p2Err == WEAVE_NO_ERROR)
+            if (pNextErr == WEAVE_NO_ERROR)
                 return;
         }
-        else if (p2Buf)
+        else
         {
-            PacketBuffer::Free(p2Buf);
+            printf("WDM settings initial-p%d build FAILED err=%d traits=%zu subId=0x%016llx ver=%llu\n",
+                   nextPart, buildErr, pNextTraits,
+                   static_cast<unsigned long long>(gPendingInboundSub.subId),
+                   static_cast<unsigned long long>(gPendingInboundSub.pendingVer));
+            fflush(stdout);
+            if (pNextBuf)
+                PacketBuffer::Free(pNextBuf);
         }
     }
     SendSubscribeResponseAndLaunchCounter(ec);
@@ -2789,51 +2964,61 @@ static void HandleWdmSettingsPushTimeout(ExchangeContext *ec);
 static void HandleWdmSettingsPushAck(ExchangeContext *ec, const IPPacketInfo *, const WeaveMessageInfo *,
                                      uint32_t profileId, uint8_t msgType, PacketBuffer *payload)
 {
-    RecordSettingsAckStatus(profileId, msgType, payload, gPendingPushCfg, gPendingPushVer,
-                            gPendingPushPart == 1 ? "update-p1" : "update-p2");
+    char phaseBuf[24];
+    snprintf(phaseBuf, sizeof(phaseBuf), "update-p%d", gPendingPushPart);
+    RecordSettingsAckStatus(profileId, msgType, payload, gPendingPushCfg, gPendingPushVer, phaseBuf);
     if (payload)
         PacketBuffer::Free(payload);
     if (ec)
         ec->Close();
-    if (gPendingPushPart == 1 && gLiveState.active && gLiveState.hasPeer)
+    const int totalParts = GetServiceSettingsPartCount(gPendingPushCfg);
+    if (gPendingPushPart < totalParts && gLiveState.active && gLiveState.hasPeer)
     {
-        gPendingPushPart = 2;
-        ExchangeContext *p2Ec = ExchangeMgr.NewContext(
+        gPendingPushPart++;
+        const int nextPart = gPendingPushPart;
+        ExchangeContext *pNextEc = ExchangeMgr.NewContext(
             gLiveState.guardNodeId, gLiveState.guardAddr, gLiveState.guardPort, gLiveState.guardIntf, NULL);
-        if (p2Ec)
+        if (pNextEc)
         {
-            p2Ec->KeyId = gLiveState.keyId;
-            p2Ec->EncryptionType = gLiveState.encType;
-            p2Ec->OnMessageReceived = HandleWdmSettingsPushAck;
-            p2Ec->OnResponseTimeout = HandleWdmSettingsPushTimeout;
-            p2Ec->ResponseTimeout = 5000U;
-            PacketBuffer *p2Buf = PacketBuffer::New();
-            size_t p2Traits = 0;
-            if (p2Buf &&
-                BuildServiceSettingsNotification(p2Buf, gLiveState.subscriptionId,
-                                                 gLiveState.guardNodeId, gPendingPushCfg, gPendingPushVer,
-                                                 p2Traits, 2) == WEAVE_NO_ERROR)
+            pNextEc->KeyId = gLiveState.keyId;
+            pNextEc->EncryptionType = gLiveState.encType;
+            pNextEc->OnMessageReceived = HandleWdmSettingsPushAck;
+            pNextEc->OnResponseTimeout = HandleWdmSettingsPushTimeout;
+            pNextEc->ResponseTimeout = 5000U;
+            PacketBuffer *pNextBuf = PacketBuffer::New();
+            size_t pNextTraits = 0;
+            WEAVE_ERROR buildErr = pNextBuf
+                ? BuildServiceSettingsNotification(pNextBuf, gLiveState.subscriptionId,
+                                                   gLiveState.guardNodeId, gPendingPushCfg, gPendingPushVer,
+                                                   pNextTraits, nextPart)
+                : WEAVE_ERROR_NO_MEMORY;
+            if (pNextBuf && buildErr == WEAVE_NO_ERROR)
             {
-                uint16_t p2Len = p2Buf->DataLength();
+                uint16_t pNextLen = pNextBuf->DataLength();
                 uint64_t savedNodeId = FabricState.LocalNodeId;
                 FabricState.LocalNodeId = gLiveState.serviceEndpointId;
-                WEAVE_ERROR p2Err = p2Ec->SendMessage(
-                    kWeaveProfile_WDM, 0x28U, p2Buf,
+                WEAVE_ERROR pNextErr = pNextEc->SendMessage(
+                    kWeaveProfile_WDM, 0x28U, pNextBuf,
                     ExchangeContext::kSendFlag_RequestAck | ExchangeContext::kSendFlag_ExpectResponse);
                 FabricState.LocalNodeId = savedNodeId;
-                printf("WDM settings update-p2 notify sent traits=%zu len=%u subId=0x%016llx ver=%llu err=%d\n",
-                       p2Traits, static_cast<unsigned>(p2Len),
+                printf("WDM settings update-p%d notify sent traits=%zu len=%u subId=0x%016llx ver=%llu err=%d\n",
+                       nextPart, pNextTraits, static_cast<unsigned>(pNextLen),
                        static_cast<unsigned long long>(gLiveState.subscriptionId),
-                       static_cast<unsigned long long>(gPendingPushVer), p2Err);
+                       static_cast<unsigned long long>(gPendingPushVer), pNextErr);
                 fflush(stdout);
-                if (p2Err != WEAVE_NO_ERROR)
-                    p2Ec->Close();
+                if (pNextErr != WEAVE_NO_ERROR)
+                    pNextEc->Close();
             }
             else
             {
-                if (p2Buf)
-                    PacketBuffer::Free(p2Buf);
-                p2Ec->Close();
+                printf("WDM settings update-p%d build FAILED err=%d traits=%zu subId=0x%016llx ver=%llu\n",
+                       nextPart, buildErr, pNextTraits,
+                       static_cast<unsigned long long>(gLiveState.subscriptionId),
+                       static_cast<unsigned long long>(gPendingPushVer));
+                fflush(stdout);
+                if (pNextBuf)
+                    PacketBuffer::Free(pNextBuf);
+                pNextEc->Close();
             }
         }
     }
@@ -3274,10 +3459,13 @@ static void CheckSettingsReloadTimer(System::Layer *, void *, System::Error)
 
                         PacketBuffer *pushBuf = PacketBuffer::New();
                         size_t traitCount = 0;
-                        if (pushBuf &&
-                            BuildServiceSettingsNotification(pushBuf, gLiveState.subscriptionId,
-                                                             gLiveState.guardNodeId, cfg, pushVer, traitCount, 1) == WEAVE_NO_ERROR)
+                        WEAVE_ERROR buildErr = pushBuf
+                            ? BuildServiceSettingsNotification(pushBuf, gLiveState.subscriptionId,
+                                                               gLiveState.guardNodeId, cfg, pushVer, traitCount, 1)
+                            : WEAVE_ERROR_NO_MEMORY;
+                        if (pushBuf && buildErr == WEAVE_NO_ERROR)
                         {
+                            uint16_t pushLen = pushBuf->DataLength();
                             gPendingPushCfg = cfg;
                             gPendingPushVer = pushVer;
                             gPendingPushPart = 1;
@@ -3287,8 +3475,9 @@ static void CheckSettingsReloadTimer(System::Layer *, void *, System::Error)
                                 kWeaveProfile_WDM, 0x28U, pushBuf,
                                 ExchangeContext::kSendFlag_RequestAck | ExchangeContext::kSendFlag_ExpectResponse);
                             FabricState.LocalNodeId = savedNodeId;
-                            printf("WDM settings update notify sent traits=%zu subId=0x%016llx ver=%llu err=%d\n",
-                                   traitCount, static_cast<unsigned long long>(gLiveState.subscriptionId),
+                            printf("WDM settings update-p1 notify sent traits=%zu len=%u subId=0x%016llx ver=%llu err=%d\n",
+                                   traitCount, static_cast<unsigned>(pushLen),
+                                   static_cast<unsigned long long>(gLiveState.subscriptionId),
                                    static_cast<unsigned long long>(pushVer), pushErr);
                             fflush(stdout);
                             if (pushErr != WEAVE_NO_ERROR)
@@ -3296,6 +3485,11 @@ static void CheckSettingsReloadTimer(System::Layer *, void *, System::Error)
                         }
                         else
                         {
+                            printf("WDM settings update-p1 build FAILED err=%d traits=%zu subId=0x%016llx ver=%llu\n",
+                                   buildErr, traitCount,
+                                   static_cast<unsigned long long>(gLiveState.subscriptionId),
+                                   static_cast<unsigned long long>(pushVer));
+                            fflush(stdout);
                             if (pushBuf)
                                 PacketBuffer::Free(pushBuf);
                             pushEc->Close();
@@ -3581,6 +3775,7 @@ static void HandleDetectWdmMessage(ExchangeContext *ec, const IPPacketInfo *pktI
         d.subscribedAtUtc = NowUtcIso8601();
         d.counterSubConfirmed = false;
         d.initialNotifys.clear();
+        d.latestTraitPackets.clear();
         WriteDetectsWdmStateJson();
 
         printf("WDM detect SubscribeRequest src=0x%016llx subId=0x%016llx timeout=%u hexLen=%zu\n",
@@ -3628,6 +3823,10 @@ static void HandleDetectWdmMessage(ExchangeContext *ec, const IPPacketInfo *pktI
         rec.hex = PayloadToHex(payload);
         if (!rec.hex.empty())
         {
+            std::vector<std::string> traitKeys;
+            ExtractWdmDataTraitKeys(payload, traitKeys);
+            for (size_t k = 0; k < traitKeys.size(); ++k)
+                d.latestTraitPackets[traitKeys[k]] = rec;
             while (d.recentDeltas.size() >= 64)
                 d.recentDeltas.pop_front();
             d.recentDeltas.push_back(rec);
@@ -3739,6 +3938,7 @@ static void HandleWdmMessage(ExchangeContext *ec, const IPPacketInfo *pktInfo, c
         gLiveState.counterSubConfirmed = false;
         gLiveState.nextSeq = 1;
         gLiveState.initialNotifys.clear();
+        gLiveState.latestTraitPackets.clear();
         gLiveState.recentDeltas.clear();
         WriteWdmLiveStateJson();
 
@@ -3764,9 +3964,12 @@ static void HandleWdmMessage(ExchangeContext *ec, const IPPacketInfo *pktInfo, c
 
             PacketBuffer *notifBuf = PacketBuffer::New();
             size_t traitCount = 0;
-            if (notifBuf &&
-                BuildServiceSettingsNotification(notifBuf, subId, gLiveState.guardNodeId, cfg, initVer, traitCount, 1) == WEAVE_NO_ERROR)
+            WEAVE_ERROR buildErr = notifBuf
+                ? BuildServiceSettingsNotification(notifBuf, subId, gLiveState.guardNodeId, cfg, initVer, traitCount, 1)
+                : WEAVE_ERROR_NO_MEMORY;
+            if (notifBuf && buildErr == WEAVE_NO_ERROR)
             {
+                uint16_t notifLen = notifBuf->DataLength();
                 ec->OnMessageReceived = HandleWdmInboundSubNotifyAck;
                 ec->OnResponseTimeout = HandleWdmInboundSubNotifyTimeout;
                 ec->ResponseTimeout = 5000U;
@@ -3776,16 +3979,23 @@ static void HandleWdmMessage(ExchangeContext *ec, const IPPacketInfo *pktInfo, c
                                      ExchangeContext::kSendFlag_ExpectResponse;
                 WEAVE_ERROR notifErr = ec->SendMessage(kWeaveProfile_WDM, 0x28U, notifBuf, sendFlags);
                 FabricState.LocalNodeId = savedNodeId;
-                printf("WDM settings initial notify sent traits=%zu subId=0x%016llx ver=%llu err=%d\n",
-                       traitCount, static_cast<unsigned long long>(subId),
+                printf("WDM settings initial-p1 notify sent traits=%zu len=%u subId=0x%016llx ver=%llu err=%d\n",
+                       traitCount, static_cast<unsigned>(notifLen),
+                       static_cast<unsigned long long>(subId),
                        static_cast<unsigned long long>(initVer), notifErr);
                 fflush(stdout);
                 if (notifErr == WEAVE_NO_ERROR)
                     return;
             }
-            else if (notifBuf)
+            else
             {
-                PacketBuffer::Free(notifBuf);
+                printf("WDM settings initial-p1 build FAILED err=%d traits=%zu subId=0x%016llx ver=%llu\n",
+                       buildErr, traitCount,
+                       static_cast<unsigned long long>(subId),
+                       static_cast<unsigned long long>(initVer));
+                fflush(stdout);
+                if (notifBuf)
+                    PacketBuffer::Free(notifBuf);
             }
         }
 
@@ -3801,6 +4011,10 @@ static void HandleWdmMessage(ExchangeContext *ec, const IPPacketInfo *pktInfo, c
         rec.hex = PayloadToHex(payload);
         if (!rec.hex.empty())
         {
+            std::vector<std::string> traitKeys;
+            ExtractWdmDataTraitKeys(payload, traitKeys);
+            for (size_t k = 0; k < traitKeys.size(); ++k)
+                gLiveState.latestTraitPackets[traitKeys[k]] = rec;
             while (gLiveState.recentDeltas.size() >= 64)
                 gLiveState.recentDeltas.pop_front();
             gLiveState.recentDeltas.push_back(rec);

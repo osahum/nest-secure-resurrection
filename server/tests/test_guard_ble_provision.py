@@ -86,6 +86,114 @@ class GuardBleProvisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ble.build_register_service_pair_account(0x18B4300100000001, b"my-home", b"not-tlv", b"tok-123456")
 
+    def test_identify_request_payload_is_16_bytes(self) -> None:
+        self.assertEqual(len(ble.IDENTIFY_REQUEST_PAYLOAD), 16)
+        self.assertEqual(
+            ble.IDENTIFY_REQUEST_PAYLOAD,
+            struct.pack("<QIHH", 0xFFFFFFFFFFFFFFFF, 0, 0xFFFF, 0xFFFF),
+        )
+
+    def test_woble_handshake_honors_frag_size_and_marks_seq0_unacked(self) -> None:
+        framer = ble.WoBleFramer(max_frag=120)
+        ev, payload, needs_ack = framer.handle_rx_packet(bytes.fromhex("6e6c03800003"))
+        self.assertEqual(ev, "ready")
+        self.assertEqual(payload, bytes.fromhex("6e6c03800003"))
+        self.assertFalse(needs_ack)
+        self.assertTrue(framer.ready)
+        self.assertEqual(framer.max_frag, 128)
+        self.assertEqual(framer.remote_win, 3)
+        self.assertEqual(framer.rx_last_seq, 0)
+        self.assertTrue(framer.has_unacked_rx)
+        self.assertEqual(framer.rx_unacked, 1)
+
+        seq, ack_pkt = framer.build_standalone_ack()
+        self.assertEqual(seq, 0)
+        self.assertEqual(ack_pkt, bytes([0x08, 0x00, 0x00]))
+        self.assertFalse(framer.has_unacked_rx)
+        self.assertEqual(framer.rx_unacked, 0)
+
+    def test_woble_build_fragment_piggybacks_ack_on_every_fragment(self) -> None:
+        framer = ble.WoBleFramer(max_frag=24)
+        framer.handle_rx_packet(bytes([0x6E, 0x6C, 0x03, 0x18, 0x00, 0x03]))
+        msg = struct.pack("<H", 40) + bytes(range(40))
+
+        # Fragment 0 piggybacks ACK for handshake seq 0
+        seq0, frag0, n0 = framer.build_fragment(msg, 0)
+        self.assertEqual(seq0, 0)
+        self.assertTrue(frag0[0] & 0x08)
+        self.assertEqual(frag0[1], 0)
+        self.assertFalse(framer.has_unacked_rx)
+
+        # Simulate Guard sending ack-only packet (acks our tx seq 0, carries Guard rx seq 1)
+        ev, _, _ = framer.handle_rx_packet(bytes([0x08, 0x00, 0x01]))
+        self.assertEqual(ev, "ack")
+        self.assertEqual(framer.last_acked_tx, 0)
+        self.assertEqual(framer.rx_last_seq, 1)
+        self.assertTrue(framer.has_unacked_rx)
+        self.assertEqual(framer.rx_unacked, 1)
+
+        # Fragment 1 (continuation fragment!) MUST piggyback ACK for Guard seq 1
+        seq1, frag1, _n1 = framer.build_fragment(msg, n0)
+        self.assertEqual(seq1, 1)
+        self.assertTrue(frag1[0] & 0x02)
+        self.assertTrue(frag1[0] & 0x08)
+        self.assertEqual(frag1[1], 1)
+        self.assertFalse(framer.has_unacked_rx)
+        self.assertEqual(framer.rx_unacked, 0)
+
+    def test_bleak_transport_writes_c1_before_c2_notify_acks_handshake_and_fails_on_ack_timeout(self) -> None:
+        import asyncio
+        import types
+        from unittest import mock
+
+        events: list[tuple[str, str, bytes | None]] = []
+
+        class FakeBleakClient:
+            def __init__(self, address, timeout=20.0, disconnected_callback=None):
+                self.address = address
+                self.disconnected_callback = disconnected_callback
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return None
+
+            async def write_gatt_char(self, uuid, data, response=True):
+                events.append(("write", uuid, bytes(data)))
+
+            async def start_notify(self, uuid, callback):
+                events.append(("start_notify", uuid, None))
+                # Guard delivers handshake response (frag=128, win=3) on C2
+                callback(uuid, bytearray.fromhex("6e6c03800003"))
+
+        fake_bleak = types.SimpleNamespace(BleakClient=FakeBleakClient)
+
+        async def _run() -> None:
+            with mock.patch.dict(sys.modules, {"bleak": fake_bleak}):
+                async with ble.BleakWoBleTransport("AA:BB:CC:DD:EE:FF") as tr:
+                    self.assertEqual(tr.framer.max_frag, 128)
+                    self.assertEqual(tr.framer.remote_win, 3)
+                    # Verify write C1 happened BEFORE start_notify C2, then standalone ACK 080000 written to C1
+                    self.assertEqual(events[0], ("write", ble.WOBLE_C1_UUID, ble.WOBLE_HANDSHAKE_REQ))
+                    self.assertEqual(events[1], ("start_notify", ble.WOBLE_C2_UUID, None))
+                    self.assertEqual(events[2], ("write", ble.WOBLE_C1_UUID, bytes([0x08, 0x00, 0x00])))
+
+                    # Verify send_frame raises ProvisionError on ACK timeout instead of overrunning window
+                    tr.framer.remote_win = 2
+                    tr.framer.max_frag = 20
+
+                    async def _timeout_wait_for(coro, timeout=None):
+                        coro.close()
+                        raise asyncio.TimeoutError
+
+                    with mock.patch.object(asyncio, "wait_for", side_effect=_timeout_wait_for):
+                        with self.assertRaises(ble.ProvisionError) as raised:
+                            await tr.send_frame(bytes(60))
+                    self.assertIn("No BTP ack", str(raised.exception))
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

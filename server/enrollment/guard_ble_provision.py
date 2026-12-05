@@ -18,6 +18,7 @@ from dataclasses import dataclass
 import getpass
 import hashlib
 import hmac
+import os
 import secrets
 import struct
 import sys
@@ -47,6 +48,7 @@ WOBLE_SERVICE_UUID = "0000feaf-0000-1000-8000-00805f9b34fb"
 WOBLE_C1_UUID = "18ee2ef5-263d-4559-959f-4f9c429f9d11"  # Client -> Guard (write)
 WOBLE_C2_UUID = "18ee2ef5-263d-4559-959f-4f9c429f9d12"  # Guard -> Client (indicate/notify)
 WOBLE_HANDSHAKE_REQ = bytes([0x6E, 0x6C, 0x23, 0x00, 0x00, 0x00, 0xF7, 0x00, 0x06])
+IDENTIFY_REQUEST_PAYLOAD = struct.pack("<QIHH", 0xFFFFFFFFFFFFFFFF, 0, 0xFFFF, 0xFFFF)
 
 NEST_VENDOR_ID = 0x235A
 NEST_GUARD_PRODUCT_ID = 0x000C
@@ -335,41 +337,48 @@ class WoBleFramer:
         self.rx_expected = 0
         self.rx_last_seq = 0
         self.has_unacked_rx = False
+        self.rx_unacked = 0
+
+    def build_fragment(self, msg: bytes, offset: int) -> tuple[int, bytes, int]:
+        """Build one BTP fragment at `offset`, piggybacking ACK on every outgoing fragment."""
+        first = offset == 0
+        include_ack = self.has_unacked_rx
+        flags = 0x01 if first else 0x02
+        if include_ack:
+            flags |= 0x08
+        hdr_size = 1 + (1 if include_ack else 0) + 1 + (2 if first else 0)
+        chunk_len = min(self.max_frag - hdr_size, len(msg) - offset)
+        if offset + chunk_len >= len(msg):
+            flags |= 0x04
+        frag = bytearray([flags])
+        if include_ack:
+            frag.append(self.rx_last_seq)
+            self.has_unacked_rx = False
+            self.rx_unacked = 0
+        seq = self.tx_seq
+        frag.append(seq)
+        self.tx_seq = (self.tx_seq + 1) & 0xFF
+        if first:
+            frag.extend(struct.pack("<H", len(msg)))
+        frag.extend(msg[offset : offset + chunk_len])
+        return seq, bytes(frag), chunk_len
 
     def encode_weave_frame(self, raw_weave: bytes) -> list[tuple[int, bytes]]:
         """Fragment a Weave message into WoBLE C1 write packets."""
         msg = struct.pack("<H", len(raw_weave)) + raw_weave
         packets: list[tuple[int, bytes]] = []
         offset = 0
-        first = True
         while offset < len(msg):
-            include_ack = first and self.has_unacked_rx
-            flags = 0x01 if first else 0x02
-            if include_ack:
-                flags |= 0x08
-            hdr_size = 1 + (1 if include_ack else 0) + 1 + (2 if first else 0)
-            chunk_len = min(self.max_frag - hdr_size, len(msg) - offset)
-            if offset + chunk_len >= len(msg):
-                flags |= 0x04
-            frag = bytearray([flags])
-            if include_ack:
-                frag.append(self.rx_last_seq)
-                self.has_unacked_rx = False
-            seq = self.tx_seq
-            frag.append(seq)
-            self.tx_seq = (self.tx_seq + 1) & 0xFF
-            if first:
-                frag.extend(struct.pack("<H", len(msg)))
-            frag.extend(msg[offset : offset + chunk_len])
-            packets.append((seq, bytes(frag)))
+            seq, frag, chunk_len = self.build_fragment(msg, offset)
+            packets.append((seq, frag))
             offset += chunk_len
-            first = False
         return packets
 
     def build_standalone_ack(self) -> tuple[int, bytes]:
         seq = self.tx_seq
         self.tx_seq = (self.tx_seq + 1) & 0xFF
         self.has_unacked_rx = False
+        self.rx_unacked = 0
         return seq, bytes([0x08, self.rx_last_seq, seq])
 
     def handle_rx_packet(self, val: bytes) -> tuple[str, bytes | None, bool]:
@@ -385,6 +394,14 @@ class WoBleFramer:
             return ("ack", None, False)
         if not self.ready and len(val) == 6 and val[0] == 0x6E and val[1] == 0x6C:
             self.remote_win = max(val[5], 2)
+            sel_frag = val[3] | (val[4] << 8)
+            if sel_frag >= 20:
+                self.max_frag = sel_frag
+            # BTP: the handshake response counts as the Guard's sequence number 0
+            # and must be acknowledged by the central.
+            self.rx_last_seq = 0
+            self.has_unacked_rx = True
+            self.rx_unacked = 1
             self.ready = True
             return ("ready", val, False)
 
@@ -403,6 +420,7 @@ class WoBleFramer:
         idx += 1
         self.rx_last_seq = seq
         self.has_unacked_rx = True
+        self.rx_unacked += 1
         is_data = bool(flags & 0x07)
         if not is_data:
             return ("ack", None, False)
@@ -431,14 +449,26 @@ class WoBleFramer:
 class BleakWoBleTransport:
     """Async cross-platform WoBLE transport using `bleak` (Linux BlueZ + macOS CoreBluetooth)."""
 
-    def __init__(self, address: str):
+    def __init__(self, address: str, *, debug: bool = False):
         self.address = address
+        self.debug = bool(debug or os.environ.get("NSR_BLE_DEBUG", "").strip().lower() in ("1", "true", "yes"))
         self.framer = WoBleFramer()
         self.client: Any = None
         self._ready_ev = asyncio.Event()
         self._ack_ev = asyncio.Event()
         self._rx_queue: asyncio.Queue[bytes] = asyncio.Queue()
         self._write_lock = asyncio.Lock()
+        self._hs = b""
+        self._disconnected = False
+
+    def _log(self, msg: str) -> None:
+        if self.debug:
+            print(msg, flush=True)
+
+    def _on_disconnect(self, _client: Any) -> None:
+        self._disconnected = True
+        self._ack_ev.set()
+        self._log("[debug] *** Guard disconnected ***")
 
     async def __aenter__(self) -> "BleakWoBleTransport":
         try:
@@ -446,14 +476,23 @@ class BleakWoBleTransport:
         except ImportError as exc:
             raise ProvisionError("Missing `bleak` package. Install it with: pip install bleak") from exc
 
-        self.client = BleakClient(self.address, timeout=20.0)
+        self.client = BleakClient(self.address, timeout=20.0, disconnected_callback=self._on_disconnect)
         await self.client.__aenter__()
-        await self.client.start_notify(WOBLE_C2_UUID, self._on_c2_notify)
+        # BTP on Nest Guard 1.4-7 requires writing the capabilities request to C1
+        # BEFORE subscribing to C2 indications (subscribing first triggers GATT UNLIKELY_ERROR).
         await self.client.write_gatt_char(WOBLE_C1_UUID, WOBLE_HANDSHAKE_REQ, response=True)
+        await self.client.start_notify(WOBLE_C2_UUID, self._on_c2_notify)
         try:
             await asyncio.wait_for(self._ready_ev.wait(), timeout=15.0)
         except asyncio.TimeoutError as exc:
             raise ProvisionError("Timed out waiting for Nest Guard WoBLE handshake response") from exc
+        frag_override = os.environ.get("NSR_BTP_FRAG", "").strip()
+        if frag_override.isdigit() and int(frag_override) >= 20:
+            self.framer.max_frag = int(frag_override)
+        self._log(
+            f"[debug] handshake={self._hs.hex()} frag={self.framer.max_frag} window={self.framer.remote_win}"
+        )
+        await self._send_ack_now()
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
@@ -464,35 +503,46 @@ class BleakWoBleTransport:
                 pass
 
     def _on_c2_notify(self, _sender: Any, data: bytearray) -> None:
-        ev, payload, needs_ack = self.framer.handle_rx_packet(bytes(data))
+        raw = bytes(data)
+        self._log(f"[rx] {raw.hex()}")
+        ev, payload, needs_ack = self.framer.handle_rx_packet(raw)
         self._ack_ev.set()
         if ev == "ready":
+            self._hs = bytes(payload or b"")
             self._ready_ev.set()
         elif ev == "frame" and payload is not None:
             self._rx_queue.put_nowait(payload)
             asyncio.create_task(self._delayed_ack(self.framer.rx_last_seq))
         elif needs_ack:
             asyncio.create_task(self._send_ack_now())
+        elif ev == "ack" and self.framer.has_unacked_rx and self.framer.rx_unacked >= max(self.framer.remote_win - 1, 1):
+            asyncio.create_task(self._delayed_ack(self.framer.rx_last_seq))
 
     async def _send_ack_now(self) -> None:
         async with self._write_lock:
             if not self.framer.has_unacked_rx:
                 return
             _seq, pkt = self.framer.build_standalone_ack()
+            self._log(f"[tx-ack] {pkt.hex()}")
             await self.client.write_gatt_char(WOBLE_C1_UUID, pkt, response=True)
 
     async def _delayed_ack(self, expected_seq: int) -> None:
         await asyncio.sleep(0.15)
         async with self._write_lock:
-            if self.framer.has_unacked_rx and self.framer.rx_last_seq == expected_seq:
+            if self.framer.has_unacked_rx and self.framer.rx_last_seq == expected_seq and not self._disconnected:
                 _seq, pkt = self.framer.build_standalone_ack()
+                self._log(f"[tx-ack] {pkt.hex()}")
                 await self.client.write_gatt_char(WOBLE_C1_UUID, pkt, response=True)
 
     async def send_frame(self, raw_weave: bytes) -> None:
         async with self._write_lock:
-            packets = self.framer.encode_weave_frame(raw_weave)
-            for seq, pkt in packets:
+            msg = struct.pack("<H", len(raw_weave)) + raw_weave
+            offset = 0
+            while offset < len(msg):
+                seq = self.framer.tx_seq
                 while True:
+                    if self._disconnected:
+                        raise ProvisionError("Nest Guard disconnected during BLE transfer")
                     if self.framer.last_acked_tx < 0:
                         unacked = seq + 1
                     else:
@@ -501,9 +551,14 @@ class BleakWoBleTransport:
                         break
                     self._ack_ev.clear()
                     try:
-                        await asyncio.wait_for(self._ack_ev.wait(), timeout=2.0)
-                    except asyncio.TimeoutError:
-                        break
+                        await asyncio.wait_for(self._ack_ev.wait(), timeout=10.0)
+                    except asyncio.TimeoutError as exc:
+                        raise ProvisionError(
+                            f"No BTP ack from Guard for 10s (last_acked={self.framer.last_acked_tx}, next_seq={seq})"
+                        ) from exc
+                _seq, pkt, chunk_len = self.framer.build_fragment(msg, offset)
+                offset += chunk_len
+                self._log(f"[tx] {pkt.hex()}")
                 await self.client.write_gatt_char(WOBLE_C1_UUID, pkt, response=True)
 
     async def wait_rx(self, timeout: float = 15.0) -> bytes:
@@ -682,13 +737,13 @@ async def run_flow(args: argparse.Namespace) -> int:
     entry_key = getpass.getpass("Enter Nest Guard 6-character Entry Key (printed on bottom): ").strip().upper()
     print(f"Connecting over BLE to {address} (node {peer_node:016x})...")
 
-    async with BleakWoBleTransport(address) as transport:
+    async with BleakWoBleTransport(address, debug=getattr(args, "debug", False)) as transport:
         print("WoBLE connected. Authenticating PASE...")
         session = await establish_pase(transport, peer_node, entry_key)
         print("PASE authenticated!")
 
         await execute_request(transport, session, Request("Echo", 0x00000001, 1, b"hello"))
-        ident = await execute_request(transport, session, Request("Identify", 0x0000000E, 1, b""))
+        ident = await execute_request(transport, session, Request("Identify", 0x0000000E, 1, IDENTIFY_REQUEST_PAYLOAD))
         fabric_id = parse_identify_fabric_id(ident["body"])
         nets_resp = await execute_request(transport, session, Request("GetNetworks", 0x00000003, 11, b"\x00"))
         networks = parse_get_networks(nets_resp["body"])
@@ -701,7 +756,7 @@ async def run_flow(args: argparse.Namespace) -> int:
         if fabric_id == 0:
             print("Creating local Weave Fabric on factory-reset Nest Guard...")
             await execute_request(transport, session, Request("CreateFabric", 0x00000005, 1, b""))
-            ident2 = await execute_request(transport, session, Request("Identify", 0x0000000E, 1, b""))
+            ident2 = await execute_request(transport, session, Request("Identify", 0x0000000E, 1, IDENTIFY_REQUEST_PAYLOAD))
             fabric_id = parse_identify_fabric_id(ident2["body"])
             print(f"Created Fabric ID : {fabric_id:016x}")
 
@@ -737,7 +792,8 @@ async def run_flow(args: argparse.Namespace) -> int:
     print(f"   NSR_GUARD_NODE_ID={peer_node:016x}")
     print(f"   NSR_FABRIC_ID={fabric_id:016x}")
     if not args.register_service:
-        print(" Next: run `sudo ./server/setup.sh` on your Home Server or Cloud VPS.")
+        print(" Next: open your Setup Portal (http://<your-server>:8420) for Docker Compose,")
+        print("       or run `sudo ./server/setup.sh` for a classic Linux/VPS install.")
     print("============================================================")
     return 0
 
@@ -756,6 +812,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--node-id", help="16-hex Nest Guard Node ID (auto-read from 0xFEAF if omitted)")
     p.add_argument("--ssid", help="Wi-Fi SSID (prompted interactively if omitted)")
     p.add_argument("--scan-seconds", type=float, default=10.0, help="BLE scan duration in seconds (default: 10)")
+    p.add_argument("--debug", action="store_true", help="Log raw WoBLE/BTP packets (or set NSR_BLE_DEBUG=1)")
     return p.parse_args(argv)
 
 

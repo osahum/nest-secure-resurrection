@@ -19,7 +19,7 @@
 set -euo pipefail
 
 REPO_SLUG="${NSR_REPO:-osahum/nest-secure-resurrection}"
-REPO_REF="${NSR_REF:-v1.1.1}"
+REPO_REF="${NSR_REF:-v1.1.2}"
 TARGET_DIR="${NSR_INSTALL_PATH:-/opt/nest-secure-resurrection}"
 API_PORT_DEFAULT="8420"
 HOMEKIT_PORT_DEFAULT="51826"

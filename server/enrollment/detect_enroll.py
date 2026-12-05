@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Thread-assisted Nest Detect (Pinna) discovery and owner-service pairing via Nest Guard."""
+"""Thread-assisted Nest Detect (Pinna) discovery and owner-service pairing via Nest Guard.
+
+Note: To factory-reset a previously paired Nest Detect, hold its button for ~15s until
+the light ring turns SOLID YELLOW, then release and wait for it to pulse blue (holding
+for ~10s until a blue pulse only restarts the Detect without erasing its pairing).
+"""
 
 from __future__ import annotations
 
@@ -64,7 +69,33 @@ GUARD_NODE_ID = os.environ.get("NSR_GUARD_NODE_ID", "").strip().lower()
 FABRIC_ID = os.environ.get("NSR_FABRIC_ID", "").strip().lower()
 SERVICE_ID = "18b4300100000001"
 ACCOUNT_ID = os.environ.get("NSR_ACCOUNT_ID", "my-home").strip()
-GUARD_ADDR = os.environ.get("NSR_GUARD_ULA", "").strip() or _derive_guard_ula(FABRIC_ID, GUARD_NODE_ID)
+GUARD_LAN_IP = os.environ.get("NSR_GUARD_IP", "").strip()
+GUARD_ULA = os.environ.get("NSR_GUARD_ULA", "").strip()
+GUARD_ADDR = GUARD_ULA or GUARD_LAN_IP or _derive_guard_ula(FABRIC_ID, GUARD_NODE_ID)
+
+
+def resolve_guard_addresses(
+    explicit_addr: str = "",
+    *,
+    guard_ula: str = "",
+    guard_lan_ip: str = "",
+    fabric_id: str = "",
+    guard_node_id: str = "",
+) -> list[str]:
+    """Return ordered Guard addresses to try: explicit/ULA override, else LAN IP then tunnel ULA."""
+    if explicit_addr.strip():
+        return [explicit_addr.strip()]
+    ula_env = (guard_ula or GUARD_ULA).strip()
+    if ula_env:
+        return [ula_env]
+    candidates: list[str] = []
+    lan = (guard_lan_ip or GUARD_LAN_IP).strip()
+    if lan:
+        candidates.append(lan)
+    derived = _derive_guard_ula(fabric_id or FABRIC_ID, guard_node_id or GUARD_NODE_ID)
+    if derived and derived not in candidates:
+        candidates.append(derived)
+    return candidates
 
 RENDEZVOUS_THREAD_ONLY = 0x0002
 RENDEZVOUS_THREAD_AND_WIFI = 0x0003
@@ -194,7 +225,7 @@ def issue_token_for_node(
         with conn:
             conn.execute(ENROLLMENT_SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
-            conn.execute("DELETE FROM enrollment WHERE node=? AND bound_at IS NULL", (node_norm,))
+            conn.execute("DELETE FROM enrollment WHERE node=?", (node_norm,))
             conn.execute(
                 "INSERT INTO enrollment VALUES(?,?,?,?,?,?,NULL)",
                 (node_norm, fabric_norm, service_norm, account_id, digest, now + ttl_seconds),
@@ -244,13 +275,21 @@ def wake_guard(addr: str, port: int = 11095, timeout_s: float = 25.0) -> None:
     raise TimeoutError(f"Timed out waking Guard at {addr}:{port}: {last_err}")
 
 
+def _connect_with_access_token(dev_mgr: Any, guard_node: int, addr: str, tok: bytes) -> None:
+    """Connect directly over TCP using CASE AccessToken when supported (avoids UDP 11095 clash)."""
+    if hasattr(dev_mgr, "ConnectDirectWithAccessToken"):
+        dev_mgr.ConnectDirectWithAccessToken(guard_node, deviceAddr=addr, accessToken=tok)
+    else:
+        dev_mgr.ConnectDevice(guard_node, deviceAddr=addr, accessToken=tok)
+
+
 def connect_guard(dev_mgr: Any, addr: str, access_token_path: Path, guard_code: str | None) -> str:
     """Authenticate an already-constructed WeaveDeviceManager to the local Nest Guard."""
     guard_node = int(GUARD_NODE_ID, 16)
     attempts: list[tuple[str, Any]] = []
     if access_token_path.exists():
         tok = access_token_path.read_bytes()
-        attempts.append(("access_token", lambda: dev_mgr.ConnectDirectWithAccessToken(guard_node, deviceAddr=addr, accessToken=tok)))
+        attempts.append(("access_token", lambda: _connect_with_access_token(dev_mgr, guard_node, addr, tok)))
     if guard_code:
         attempts.append(("pairing_code", lambda: dev_mgr.ConnectDirectWithPairingCode(guard_node, deviceAddr=addr, pairingCode=guard_code)))
     if not attempts:
@@ -283,7 +322,28 @@ def run_thread_assisted_detect(
         sys.path.insert(0, OPENWEAVE_PARENT)
     from openweave import WeaveDeviceMgr  # type: ignore
 
-    wake_guard(device_addr)
+    candidates = resolve_guard_addresses(device_addr)
+    if not candidates:
+        raise ValueError("Guard address is required (set --device-addr, NSR_GUARD_IP, or NSR_GUARD_ULA)")
+
+    active_addr = candidates[0]
+    if len(candidates) == 1:
+        wake_guard(active_addr)
+    else:
+        last_wake_err: Exception | None = None
+        woke = False
+        for idx, cand in enumerate(candidates):
+            per_timeout = 8.0 if idx < len(candidates) - 1 else 25.0
+            try:
+                wake_guard(cand, timeout_s=per_timeout)
+                active_addr = cand
+                woke = True
+                break
+            except TimeoutError as exc:
+                last_wake_err = exc
+        if not woke and last_wake_err is not None:
+            raise last_wake_err
+    device_addr = active_addr
 
     summary: dict[str, Any] = {
         "mode": mode,
@@ -429,7 +489,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--mode", choices=("probe", "pair"), default="probe")
     p.add_argument("--stdin", action="store_true", help="Read detect code (line 1) and optional guard code (line 2) from stdin")
-    p.add_argument("--device-addr", default=GUARD_ADDR)
+    p.add_argument("--device-addr", default="")
     p.add_argument("--rendezvous-timeout", type=int, default=90)
     p.add_argument("--inactivity-timeout", type=int, default=30)
     p.add_argument("--service-config", type=Path, default=SERVICE_CONFIG_PATH)
@@ -448,6 +508,8 @@ def main(argv: list[str] | None = None) -> int:
         guard_raw = getpass.getpass("Nest Guard 6-character setup code (optional if access token works): ")
 
     detect_code = validate_setup_code(detect_raw)
+    if not guard_raw.strip():
+        guard_raw = os.environ.get("NSR_GUARD_ENTRY_KEY", "")
     guard_code = validate_setup_code(guard_raw) if guard_raw.strip() else None
 
     res = run_thread_assisted_detect(

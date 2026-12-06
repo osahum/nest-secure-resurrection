@@ -432,7 +432,7 @@ public final class GuardAPIClient: Sendable {
                         continuation.yield(.disconnected(GuardAPIError.atsBlocked(host).localizedDescription))
                     }
                 } catch {
-                    if !Task.isCancelled {
+                    if !Task.isCancelled && !RequestErrorHelper.isCancellation(error) {
                         continuation.yield(.disconnected(error.localizedDescription))
                     }
                 }

@@ -862,14 +862,14 @@ SETUP_PORTAL_HTML = """<!doctype html>
                 <a class="dl-card" href="https://github.com/osahum/nest-secure-resurrection/releases/latest" target="_blank" rel="noopener noreferrer">
                   <div>
                     <strong>Android App (APK)</strong>
-                    <span>NestSecureResurrection-v1.1.2.apk</span>
+                    <span>NestSecureResurrection-v1.1.3.apk</span>
                   </div>
                   <span class="pill accent">Download</span>
                 </a>
                 <a class="dl-card" href="https://github.com/osahum/nest-secure-resurrection/releases/latest" target="_blank" rel="noopener noreferrer">
                   <div>
                     <strong>iOS App (IPA)</strong>
-                    <span>NestSecureResurrection-v1.1.2.ipa</span>
+                    <span>NestSecureResurrection-v1.1.3.ipa</span>
                   </div>
                   <span class="pill accent">Download</span>
                 </a>
@@ -1015,6 +1015,41 @@ SETUP_PORTAL_HTML = """<!doctype html>
         <p class="hint">Works on Mac or Linux (`pip install bleak`). Once Wi-Fi connects, close this window and click <strong>Search again</strong>.</p>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- ==================== DETECT OPEN & CLOSE CALIBRATION MODAL ==================== -->
+<div id="calModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="calModalTitle">
+  <div class="modal">
+    <div class="row between" style="margin-bottom:8px">
+      <div class="row" style="gap:10px">
+        <span class="pill ok">Open &amp; Close Setup</span>
+        <h2 id="calModalTitle" style="margin:0">Set Up Open &amp; Close Sensing</h2>
+      </div>
+      <button id="closeCalModalBtn" class="close-x" type="button" aria-label="Close">×</button>
+    </div>
+    <p id="calSubtitle" class="sub" style="margin-bottom:10px">A freshly reset Door or Window Nest Detect needs a quick one-time calibration so it accurately reports Closed &amp; Open and chimes Nest Guard.</p>
+
+    <div class="card-soft" style="margin-bottom:12px">
+      <div class="row between">
+        <strong id="calSensorName" style="font-size:14px">Nest Detect</strong>
+        <span id="calLiveStatePill" class="pill warn">State: UNKNOWN</span>
+      </div>
+      <p id="calTipText" class="hint" style="margin-top:4px">Stand by the door or window. If a command retries while the Detect is asleep, press its button once to wake it up.</p>
+    </div>
+
+    <div id="calStepsList" class="progress" style="margin-bottom:12px"></div>
+    <div id="calActionCard" class="card-soft" style="margin-bottom:12px">
+      <strong id="calStepHeading" style="font-size:14px">Step 1 of 3 — Magnet Placement</strong>
+      <p id="calStepBody" class="hint" style="margin-top:4px;color:var(--ink)">Close the door or window completely, then click <strong>Start Magnet Check</strong>.</p>
+      <p id="calCountdown" class="hint" style="margin-top:6px;font-weight:600"></p>
+      <div class="row mt12" style="gap:8px;flex-wrap:wrap">
+        <button id="calPrimaryBtn" type="button">Start Magnet Check</button>
+        <button id="calRetryBtn" class="sec sm hidden" type="button">Retry Step</button>
+        <button id="calSkipBtn" class="ghost sm" type="button">Skip for now</button>
+      </div>
+    </div>
+    <p id="calStatusMsg" class="msg"></p>
   </div>
 </div>
 
@@ -1226,10 +1261,11 @@ function renderSensorTiles(container, detects) {
       parts.push("Battery: " + d.battery_health);
     }
     subEl.textContent = parts.join(" · ") || "Nest Detect";
+    const placementUpper = String(d.placement || "").toUpperCase();
     const badge = document.createElement("span");
     if (!isOnline) {
       badge.className = "pill err"; badge.textContent = "Offline";
-    } else if (String(d.placement || "").toUpperCase() === "WALL") {
+    } else if (placementUpper === "WALL") {
       badge.className = "pill ok"; badge.textContent = "Motion";
     } else if (isOpen) {
       badge.className = "pill warn"; badge.textContent = "Open";
@@ -1237,7 +1273,20 @@ function renderSensorTiles(container, detects) {
       badge.className = "pill ok"; badge.textContent = "Closed";
     }
     info.append(nameEl, subEl);
-    tile.append(svgWrap.firstChild, info, badge);
+    const rightCol = document.createElement("div");
+    rightCol.className = "row";
+    rightCol.style.gap = "6px";
+    rightCol.append(badge);
+    if (placementUpper !== "WALL" && d.node_id) {
+      const calBtn = document.createElement("button");
+      calBtn.type = "button";
+      calBtn.className = (isOpen || String(d.open_close_state || "").toUpperCase() === "UNKNOWN") ? "sec sm" : "ghost sm";
+      calBtn.textContent = (isOpen || String(d.open_close_state || "").toUpperCase() === "UNKNOWN") ? "Calibrate" : "Recalibrate";
+      calBtn.title = "Set up open & close magnet sensing";
+      calBtn.onclick = () => openCalModal(d);
+      rightCol.append(calBtn);
+    }
+    tile.append(svgWrap.firstChild, info, rightCol);
     container.append(tile);
   }
 }
@@ -2923,9 +2972,14 @@ $("pairDetBtn").onclick = async () => {
     });
     if (res.paired) {
       msg.className = "msg ok";
-      msg.textContent = "✓ Paired! Node ID: " + (res.detect && res.detect.node_id);
+      const detObj = res.detect || {};
+      const placed = String(detObj.placement || $("detPlace").value || "DOOR").toUpperCase();
+      msg.textContent = "✓ Paired! Node ID: " + (detObj.node_id || "");
       $("detCode").value = "";
       refreshDetects();
+      if (placed !== "WALL" && detObj.node_id) {
+        openCalModal(detObj);
+      }
     } else {
       msg.className = "msg err";
       msg.textContent = res.error || "Pairing failed.";
@@ -2959,6 +3013,342 @@ $("bleTogglePassBtn").onclick = () => {
   const show = inp.type === "password";
   inp.type = show ? "text" : "password";
   $("bleTogglePassBtn").textContent = show ? "Hide" : "Show";
+};
+
+/* ───────── Guided Nest Detect Open & Close Calibration ───────── */
+
+const calState = {
+  open: false,
+  runId: 0,
+  detect: null,
+  activeMode: "IDLE",
+  phase: "intro",
+  round: 1,
+  goodChecks: 0,
+  countdownTimer: null
+};
+
+function calNoun() {
+  const p = String((calState.detect && calState.detect.placement) || "DOOR").toUpperCase();
+  return p === "WINDOW" ? "window" : "door";
+}
+
+function setCalBadge(stateStr) {
+  const pill = $("calLiveStatePill");
+  const up = String(stateStr || "UNKNOWN").toUpperCase();
+  pill.textContent = "State: " + up;
+  pill.className = up === "CLOSED" ? "pill ok" : (up === "OPEN" ? "pill warn" : "pill");
+}
+
+function renderCalProgress(doneStep, activeStep, failedStep) {
+  const names = [
+    "1. Magnet placement (PLACEMENT_GUIDANCE)",
+    "2. Open & close test — 2 rounds (OPEN_CLOSE_TEST)",
+    "3. Return to normal mode & verify Closed (IDLE)"
+  ];
+  const el = $("calStepsList");
+  el.textContent = "";
+  names.forEach((txt, idx) => {
+    const stepNo = idx + 1;
+    const row = document.createElement("div");
+    let cls = "pstep";
+    let mark = "○ ";
+    if (failedStep === stepNo) { cls += " err"; mark = "✕ "; }
+    else if (stepNo <= doneStep) { cls += " done"; mark = "✓ "; }
+    else if (stepNo === activeStep) { cls += " active"; mark = "● "; }
+    row.className = cls;
+    row.textContent = mark + txt;
+    el.append(row);
+  });
+}
+
+function clearCalTimers() {
+  if (calState.countdownTimer) {
+    clearInterval(calState.countdownTimer);
+    calState.countdownTimer = null;
+  }
+}
+
+async function fetchDetectOpenCloseState(nid) {
+  const data = await authed("/api/v1/detects");
+  const list = data.detects || [];
+  cachedDetects = list;
+  const hit = list.find((x) => String(x.node_id || "").toLowerCase() === String(nid || "").toLowerCase());
+  const st = hit ? String(hit.open_close_state || "UNKNOWN").toUpperCase() : "UNKNOWN";
+  setCalBadge(st);
+  return st;
+}
+
+async function setDetectTestModeWithRetry(nid, mode, runId, maxAttempts = 5) {
+  const msg = $("calStatusMsg");
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (calState.runId !== runId || !calState.open) return false;
+    try {
+      const res = await postJson("/api/v1/detects/" + encodeURIComponent(nid) + "/test-mode", { mode });
+      if (res && res.ok) {
+        calState.activeMode = mode;
+        return true;
+      }
+    } catch (_) {}
+    if (attempt < maxAttempts) {
+      msg.className = "msg";
+      msg.textContent = mode + " not acknowledged (attempt " + attempt + "/" + maxAttempts + ") — Detect may be asleep. Press its button once; retrying…";
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+  return false;
+}
+
+async function waitForDetectState(nid, wanted, runId, timeoutSec = 30) {
+  const deadline = Date.now() + timeoutSec * 1000;
+  let last = "UNKNOWN";
+  while (Date.now() < deadline) {
+    if (calState.runId !== runId || !calState.open) return { matched: false, state: last, cancelled: true };
+    try {
+      last = await fetchDetectOpenCloseState(nid);
+      if (last === wanted) return { matched: true, state: last, cancelled: false };
+    } catch (_) {}
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return { matched: false, state: last, cancelled: false };
+}
+
+function openCalModal(detect) {
+  if (!detect || !detect.node_id) return;
+  clearCalTimers();
+  calState.runId += 1;
+  calState.open = true;
+  calState.detect = detect;
+  calState.activeMode = "IDLE";
+  calState.phase = "intro";
+  calState.round = 1;
+  calState.goodChecks = 0;
+
+  const label = detect.fixture_label || detect.label || ("Detect " + String(detect.node_id).slice(-4));
+  const room = detect.where_label ? (" · " + detect.where_label) : "";
+  $("calSensorName").textContent = label + room;
+  setCalBadge(detect.open_close_state || "UNKNOWN");
+  renderCalProgress(0, 1, 0);
+
+  const noun = calNoun();
+  $("calStepHeading").textContent = "Step 1 of 3 — Magnet Placement";
+  $("calStepBody").innerHTML = "Make sure the Detect is clipped onto its backplate and the <strong>" + noun + " is closed</strong>, then click <strong>Start Magnet Check</strong>.";
+  $("calCountdown").textContent = "";
+  $("calPrimaryBtn").textContent = "Start Magnet Check";
+  $("calPrimaryBtn").disabled = false;
+  $("calPrimaryBtn").classList.remove("hidden");
+  $("calRetryBtn").classList.add("hidden");
+  $("calSkipBtn").textContent = "Skip for now";
+  $("calSkipBtn").classList.remove("hidden");
+  $("calStatusMsg").className = "msg";
+  $("calStatusMsg").textContent = "";
+
+  $("calModalBackdrop").classList.remove("hidden");
+}
+
+function closeCalModal() {
+  clearCalTimers();
+  const nid = calState.detect && calState.detect.node_id;
+  const needsIdle = calState.activeMode && calState.activeMode !== "IDLE" && nid;
+  calState.open = false;
+  calState.runId += 1;
+  calState.activeMode = "IDLE";
+  $("calModalBackdrop").classList.add("hidden");
+  if (needsIdle) {
+    postJson("/api/v1/detects/" + encodeURIComponent(nid) + "/test-mode", { mode: "IDLE" }).catch(() => {});
+  }
+  refreshDetects();
+}
+
+async function runCalPlacementStep() {
+  const runId = calState.runId;
+  const nid = calState.detect.node_id;
+  const noun = calNoun();
+  const btn = $("calPrimaryBtn");
+  const retryBtn = $("calRetryBtn");
+  const msg = $("calStatusMsg");
+
+  btn.disabled = true;
+  retryBtn.classList.add("hidden");
+  renderCalProgress(0, 1, 0);
+  msg.className = "msg";
+  msg.textContent = "Entering PLACEMENT_GUIDANCE mode…";
+
+  const ok = await setDetectTestModeWithRetry(nid, "PLACEMENT_GUIDANCE", runId, 5);
+  if (calState.runId !== runId || !calState.open) return;
+  if (!ok) {
+    renderCalProgress(0, 0, 1);
+    msg.className = "msg err";
+    msg.textContent = "Detect did not acknowledge PLACEMENT_GUIDANCE. Press the Detect's button once to wake it and click Retry.";
+    retryBtn.classList.remove("hidden");
+    retryBtn.onclick = runCalPlacementStep;
+    btn.disabled = false;
+    return;
+  }
+
+  calState.phase = "placement_wait";
+  $("calStepHeading").textContent = "Step 1 of 3 — Check Steady Green Ring";
+  $("calStepBody").innerHTML = "Keep the <strong>" + noun + " closed</strong>. Confirm the Detect's ring turns <strong>steady green</strong> (magnet detected), then wait ~20 seconds before starting the open/close test.";
+  msg.className = "msg ok";
+  msg.textContent = "✓ Detect is in PLACEMENT_GUIDANCE mode.";
+  btn.textContent = "Start Open & Close Test →";
+  btn.disabled = false;
+
+  let rem = 25;
+  $("calCountdown").textContent = "Recommended settle time: " + rem + "s remaining…";
+  clearCalTimers();
+  calState.countdownTimer = setInterval(() => {
+    if (calState.runId !== runId || !calState.open) { clearCalTimers(); return; }
+    rem -= 1;
+    if (rem <= 0) {
+      clearCalTimers();
+      $("calCountdown").textContent = "✓ Settle time complete — ready for Step 2!";
+    } else {
+      $("calCountdown").textContent = "Recommended settle time: " + rem + "s remaining…";
+    }
+  }, 1000);
+}
+
+async function runCalOpenCloseStep() {
+  clearCalTimers();
+  const runId = calState.runId;
+  const nid = calState.detect.node_id;
+  const noun = calNoun();
+  const btn = $("calPrimaryBtn");
+  const retryBtn = $("calRetryBtn");
+  const msg = $("calStatusMsg");
+
+  btn.disabled = true;
+  retryBtn.classList.add("hidden");
+  renderCalProgress(1, 2, 0);
+  $("calCountdown").textContent = "";
+  msg.className = "msg";
+  msg.textContent = "Entering OPEN_CLOSE_TEST mode…";
+
+  const ok = await setDetectTestModeWithRetry(nid, "OPEN_CLOSE_TEST", runId, 5);
+  if (calState.runId !== runId || !calState.open) return;
+  if (!ok) {
+    renderCalProgress(1, 0, 2);
+    msg.className = "msg err";
+    msg.textContent = "Detect did not acknowledge OPEN_CLOSE_TEST. Press its button once and click Retry.";
+    retryBtn.classList.remove("hidden");
+    retryBtn.onclick = runCalOpenCloseStep;
+    btn.disabled = false;
+    return;
+  }
+
+  calState.goodChecks = 0;
+  msg.className = "msg ok";
+  msg.textContent = "✓ Detect is in OPEN_CLOSE_TEST mode.";
+
+  for (let round = 1; round <= 2; round++) {
+    if (calState.runId !== runId || !calState.open) return;
+    calState.round = round;
+
+    // Wait for OPEN
+    $("calStepHeading").textContent = "Step 2 of 3 — Open the " + noun + " (Round " + round + " of 2)";
+    $("calStepBody").innerHTML = "<strong>Open the " + noun + "</strong> and wait a few seconds for it to register…";
+    $("calCountdown").textContent = "Listening for OPEN…";
+    const openRes = await waitForDetectState(nid, "OPEN", runId, 30);
+    if (openRes.cancelled) return;
+    if (openRes.matched) {
+      calState.goodChecks += 1;
+      $("calCountdown").textContent = "✓ OPEN detected!";
+    } else {
+      $("calCountdown").textContent = "Still reading " + openRes.state + " — moving to close check…";
+    }
+
+    // Wait for CLOSED
+    $("calStepHeading").textContent = "Step 2 of 3 — Close the " + noun + " (Round " + round + " of 2)";
+    $("calStepBody").innerHTML = "Now <strong>close the " + noun + " completely</strong> and wait a few seconds…";
+    $("calCountdown").textContent = "Listening for CLOSED…";
+    const closeRes = await waitForDetectState(nid, "CLOSED", runId, 30);
+    if (closeRes.cancelled) return;
+    if (closeRes.matched) {
+      calState.goodChecks += 1;
+      $("calCountdown").textContent = "✓ CLOSED detected!";
+    } else {
+      $("calCountdown").textContent = "Still reading " + closeRes.state + ".";
+    }
+  }
+
+  calState.phase = "finish_ready";
+  renderCalProgress(2, 3, 0);
+  $("calStepHeading").textContent = "Step 3 of 3 — Finish & Return to Normal";
+  $("calStepBody").innerHTML = "Keep the <strong>" + noun + " closed</strong> and click <strong>Finish Calibration</strong> to return the Detect to normal mode.";
+  $("calCountdown").textContent = "Open/close checks confirmed: " + calState.goodChecks + " of 4.";
+  btn.textContent = "Finish Calibration";
+  btn.disabled = false;
+  retryBtn.textContent = "Repeat Open/Close Test";
+  retryBtn.classList.remove("hidden");
+  retryBtn.onclick = runCalOpenCloseStep;
+}
+
+async function runCalFinishStep() {
+  clearCalTimers();
+  const runId = calState.runId;
+  const nid = calState.detect.node_id;
+  const noun = calNoun();
+  const btn = $("calPrimaryBtn");
+  const retryBtn = $("calRetryBtn");
+  const msg = $("calStatusMsg");
+
+  btn.disabled = true;
+  retryBtn.classList.add("hidden");
+  renderCalProgress(2, 3, 0);
+  msg.className = "msg";
+  msg.textContent = "Returning Detect to IDLE (normal) mode…";
+
+  const ok = await setDetectTestModeWithRetry(nid, "IDLE", runId, 5);
+  if (calState.runId !== runId || !calState.open) return;
+  if (!ok) {
+    msg.className = "msg warn";
+    msg.textContent = "IDLE was not acknowledged yet — press the Detect's button once or click Retry (it also returns to IDLE automatically).";
+    retryBtn.textContent = "Retry IDLE";
+    retryBtn.classList.remove("hidden");
+    retryBtn.onclick = runCalFinishStep;
+    btn.disabled = false;
+    return;
+  }
+
+  $("calCountdown").textContent = "Verifying final closed state…";
+  const finalCheck = await waitForDetectState(nid, "CLOSED", runId, 12);
+  if (finalCheck.cancelled) return;
+  refreshDetects();
+
+  calState.phase = "done";
+  $("calSkipBtn").classList.add("hidden");
+  btn.textContent = "Done";
+  btn.disabled = false;
+
+  if (finalCheck.matched) {
+    renderCalProgress(3, 0, 0);
+    $("calStepHeading").textContent = "✓ Open & Close Sensing Ready";
+    $("calStepBody").innerHTML = "Your Detect reports <strong>CLOSED</strong> in normal mode. Open the " + noun + " once to confirm Nest Guard chimes.";
+    $("calCountdown").textContent = "";
+    msg.className = "msg ok";
+    msg.textContent = "✓ Calibration complete!";
+  } else {
+    renderCalProgress(2, 0, 3);
+    $("calStepHeading").textContent = "Final State: " + finalCheck.state;
+    $("calStepBody").innerHTML = "Detect is back in normal mode, but still reported <strong>" + finalCheck.state + "</strong> while closed. Check magnet alignment (the ring should be steady green in Step 1) and try again.";
+    $("calCountdown").textContent = "";
+    msg.className = "msg err";
+    msg.textContent = "Magnet may need adjustment or a fresh CR123A battery.";
+    retryBtn.textContent = "Run Calibration Again";
+    retryBtn.classList.remove("hidden");
+    retryBtn.onclick = () => openCalModal(calState.detect);
+  }
+}
+
+$("closeCalModalBtn").onclick = closeCalModal;
+$("calSkipBtn").onclick = closeCalModal;
+$("calModalBackdrop").addEventListener("click", (ev) => { if (ev.target === $("calModalBackdrop")) closeCalModal(); });
+$("calPrimaryBtn").onclick = () => {
+  if (calState.phase === "intro") runCalPlacementStep();
+  else if (calState.phase === "placement_wait") runCalOpenCloseStep();
+  else if (calState.phase === "finish_ready") runCalFinishStep();
+  else closeCalModal();
 };
 $("srvBleScanBtn").onclick = runServerBleScan;
 $("srvBleRunBtn").onclick = runServerBleWifi;

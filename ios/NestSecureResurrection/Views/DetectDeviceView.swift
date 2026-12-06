@@ -14,6 +14,7 @@ struct DetectDeviceView: View {
     @State private var chime: DetectChime = .single
     @State private var showTechInfo = false
     @State private var showDeleteConfirm = false
+    @State private var showCalibration = false
 
     private var detect: DetectSensor? {
         store.status.detects.first(where: { $0.nodeId == nodeId })
@@ -142,21 +143,37 @@ struct DetectDeviceView: View {
                         ))
                     }
 
+                    if DetectCalibrationHelper.requiresCalibration(detect: det) {
+                        Section {
+                            Button {
+                                showCalibration = true
+                            } label: {
+                                Label("Set up open & close sensing", systemImage: "door.left.hand.closed")
+                                    .font(.body.weight(.medium))
+                            }
+                            .disabled(!det.online)
+                        } header: {
+                            Text("Open & Close Calibration")
+                        } footer: {
+                            Text("Run this guided setup after factory-resetting or remounting Nest Detect, or if it stays stuck reporting Open.")
+                        }
+                    }
+
                     Section("Sensor Test") {
                         Button("Start Motion Walk Test") {
-                            Task { await store.setDetectTestMode(det.nodeId, mode: "MOTION_TEST") }
+                            Task { await store.setDetectTestMode(det.nodeId, mode: DetectTestMode.pirTest.rawValue) }
                         }
                         .disabled(store.detectTestBusy || !det.online)
 
                         if det.placementEnum != .wall {
                             Button("Start Open/Close Test") {
-                                Task { await store.setDetectTestMode(det.nodeId, mode: "OPEN_CLOSE_TEST") }
+                                Task { await store.setDetectTestMode(det.nodeId, mode: DetectTestMode.openCloseTest.rawValue) }
                             }
                             .disabled(store.detectTestBusy || !det.online)
                         }
 
                         Button("Stop Test Mode") {
-                            Task { await store.setDetectTestMode(det.nodeId, mode: "NORMAL") }
+                            Task { await store.setDetectTestMode(det.nodeId, mode: DetectTestMode.idle.rawValue) }
                         }
                         .disabled(store.detectTestBusy || !det.online)
                     }
@@ -188,6 +205,13 @@ struct DetectDeviceView: View {
                     placement = det.placementEnum
                     pathlight = det.pathlightEnum
                     chime = det.chimeEnum
+                }
+                .sheet(isPresented: $showCalibration) {
+                    DetectCalibrationView(
+                        store: store,
+                        nodeId: det.nodeId,
+                        initialDetect: det
+                    )
                 }
                 .sheet(isPresented: $showTechInfo) {
                     TechnicalInfoSheet(

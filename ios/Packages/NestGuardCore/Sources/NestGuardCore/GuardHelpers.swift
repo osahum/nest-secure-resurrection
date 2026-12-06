@@ -325,3 +325,43 @@ public struct SSELineParser: Sendable {
         return nil
     }
 }
+
+public enum RequestErrorHelper {
+    /// Returns `true` when `error` represents cooperative Swift task cancellation
+    /// or a cancelled `URLSession` request (`URLError.cancelled` / `NSURLErrorCancelled`),
+    /// which should not be surfaced to the user as an error banner.
+    public static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return true
+        }
+        if let urlError = error as? URLError, urlError.code == .cancelled {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+            return true
+        }
+        if let underlying = nsError.userInfo[NSUnderlyingErrorKey] as? Error {
+            return isCancellation(underlying)
+        }
+        return false
+    }
+
+    /// Returns `true` when a Nest Detect test-mode command failure is likely transient
+    /// (for example, the battery-powered Detect is asleep and timed out with HTTP 502/504
+    /// or a network timeout), meaning retrying after a short delay is appropriate.
+    public static func isRetryableDetectCommandError(_ error: Error) -> Bool {
+        if isCancellation(error) {
+            return false
+        }
+        if let apiErr = error as? GuardAPIError {
+            switch apiErr {
+            case .httpError(let code, _):
+                return code == 408 || code == 429 || code >= 500 || code == 0
+            case .invalidURL, .cleartextDisallowed, .atsBlocked, .decodingError:
+                return false
+            }
+        }
+        return true
+    }
+}

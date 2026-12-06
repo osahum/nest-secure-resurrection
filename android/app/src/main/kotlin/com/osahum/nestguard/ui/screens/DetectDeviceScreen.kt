@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -30,9 +31,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +55,9 @@ import com.osahum.nestguard.model.DetectSettingsUpdate
 import com.osahum.nestguard.model.GuardEvent
 import com.osahum.nestguard.model.GuardStatus
 import com.osahum.nestguard.model.PredefinedRooms
+import com.osahum.nestguard.ui.DetectCalibrationPolicy
+import com.osahum.nestguard.ui.DetectCalibrationState
+import com.osahum.nestguard.ui.components.DetectCalibrationSheet
 import com.osahum.nestguard.ui.components.NestBottomSheet
 import com.osahum.nestguard.ui.components.NestChoiceRow
 import com.osahum.nestguard.ui.components.NestDetectArtwork
@@ -99,6 +105,15 @@ fun DetectDeviceScreen(
     onSetTestMode: (String) -> Unit = {},
     onDelete: () -> Unit = {},
     onSeeAllActivity: (() -> Unit)? = null,
+    calibrationState: DetectCalibrationState = DetectCalibrationState(),
+    onStartCalibration: () -> Unit = {},
+    onBeginPlacementGuidance: () -> Unit = {},
+    onProceedOpenCloseTest: () -> Unit = {},
+    onRetryCalibrationStep: () -> Unit = {},
+    onContinueAfterOpenCloseTimeout: () -> Unit = {},
+    onFinishCalibration: () -> Unit = {},
+    onRestartCalibration: () -> Unit = {},
+    onCancelCalibration: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var sheet by remember { mutableStateOf<DetectSheet?>(null) }
@@ -107,6 +122,20 @@ fun DetectDeviceScreen(
 
     val placement = detect.placementEnum
     val isWall = placement == DetectPlacement.WALL
+    val calibrationRecommended = DetectCalibrationPolicy.needsAttention(detect)
+    val showCalibrationSheet = calibrationState.active &&
+        !calibrationState.fromPairing &&
+        calibrationState.nodeId.equals(detect.nodeId, ignoreCase = true)
+    val latestShowCalibration by rememberUpdatedState(showCalibrationSheet)
+    val latestCancelCalibration by rememberUpdatedState(onCancelCalibration)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestShowCalibration) {
+                latestCancelCalibration()
+            }
+        }
+    }
     val isDisarmed = guardStatus.armMode == ArmMode.DISARMED && guardStatus.armState == ArmState.DISARMED
     val motionArmed = (guardStatus.armMode == ArmMode.AWAY_AND_GUARDING && detect.awayEnabled) ||
         (guardStatus.armMode == ArmMode.HOME_AND_GUARDING && detect.homeEnabled)
@@ -247,6 +276,16 @@ fun DetectDeviceScreen(
             BatteryHealthAlertCard(detect = detect)
         }
 
+        if (calibrationRecommended) {
+            Spacer(Modifier.height(12.dp))
+            CalibrationAttentionCard(
+                name = name,
+                placement = placement,
+                openCloseState = detect.openCloseState,
+                onStartCalibration = onStartCalibration,
+            )
+        }
+
         // ── Recent activity ──
         NestSectionHeader("Recent activity")
         SensorRecentActivityCard(
@@ -345,6 +384,19 @@ fun DetectDeviceScreen(
         // ── Check & details ──
         NestSectionHeader("Check & details")
         NestGroupCard {
+            if (!isWall) {
+                NestListRow(
+                    title = "Set up open & close sensing",
+                    subtitle = "Calibrate magnet placement and open/close sensing",
+                    trailing = if (calibrationRecommended) {
+                        { NestStatusPill(text = "Recommended", tint = NestAmber, dot = false) }
+                    } else {
+                        null
+                    },
+                    onClick = onStartCalibration,
+                )
+                NestInsetDivider()
+            }
             NestListRow(
                 title = "Test this sensor",
                 subtitle = "See it react in real time",
@@ -534,6 +586,20 @@ fun DetectDeviceScreen(
         null -> Unit
     }
 
+    if (showCalibrationSheet) {
+        DetectCalibrationSheet(
+            state = calibrationState,
+            onBeginPlacement = onBeginPlacementGuidance,
+            onProceedOpenClose = onProceedOpenCloseTest,
+            onRetryStep = onRetryCalibrationStep,
+            onContinueAfterTimeout = onContinueAfterOpenCloseTimeout,
+            onFinishVerify = onFinishCalibration,
+            onRestart = onRestartCalibration,
+            onCancel = onCancelCalibration,
+            onCompleteDone = onCancelCalibration,
+        )
+    }
+
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
@@ -577,6 +643,65 @@ private fun DetectHeroStat(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun CalibrationAttentionCard(
+    name: String,
+    placement: DetectPlacement,
+    openCloseState: String,
+    onStartCalibration: () -> Unit,
+) {
+    val fixtureWord = if (placement == DetectPlacement.WINDOW) "window" else "door"
+    val body = if (openCloseState.equals("OPEN", ignoreCase = true)) {
+        "Stuck showing Open after a reset? Run the 3-step magnet setup so $name reports open and closed accurately."
+    } else {
+        "Run the 3-step magnet setup so $name accurately detects when this $fixtureWord opens and closes."
+    }
+    NestGroupCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(NestAmber.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sensors,
+                        contentDescription = null,
+                        tint = NestAmber,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Set up open & close sensing",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            NestSecondaryButton(
+                text = "Set up open & close sensing",
+                onClick = onStartCalibration,
+                color = NestAmber,
+            )
+        }
     }
 }
 

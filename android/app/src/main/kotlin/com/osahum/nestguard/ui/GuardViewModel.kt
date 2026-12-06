@@ -22,6 +22,8 @@ import com.osahum.nestguard.model.AlarmPayload
 import com.osahum.nestguard.model.AlarmState
 import com.osahum.nestguard.model.ArmMode
 import com.osahum.nestguard.model.ArmState
+import com.osahum.nestguard.model.CommandResult
+import com.osahum.nestguard.model.DetectPlacement
 import com.osahum.nestguard.model.DetectSensor
 import com.osahum.nestguard.model.DetectSettingsUpdate
 import com.osahum.nestguard.model.DiagnosticCheck
@@ -77,6 +79,7 @@ data class GuardUiState(
     val detectPairError: String? = null,
     val detectPairResult: DetectSensor? = null,
     val detectTestModeBusy: Boolean = false,
+    val detectCalibration: DetectCalibrationState = DetectCalibrationState(),
     val tagScanBusy: Boolean = false,
     val tagScanError: String? = null,
     val scannedTag: NestTagScanResult? = null,
@@ -92,6 +95,36 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(GuardUiState(config = prefs.load()))
     val uiState: StateFlow<GuardUiState> = _uiState.asStateFlow()
 
+    private val calibrationController = DetectCalibrationController(
+        scope = viewModelScope,
+        gateway = object : DetectCalibrationGateway {
+            override suspend fun setTestMode(nodeId: String, mode: String): CommandResult {
+                val cfg = _uiState.value.config
+                if (!cfg.isConfigured) {
+                    return CommandResult(ok = false, error = "Home Hub is not configured")
+                }
+                return api.setDetectTestMode(cfg, nodeId, mode)
+            }
+
+            override suspend fun fetchDetects(): List<DetectSensor> {
+                val cfg = _uiState.value.config
+                if (!cfg.isConfigured) return emptyList()
+                return api.fetchDetects(cfg)
+            }
+
+            override fun onDetectsPolled(detects: List<DetectSensor>) {
+                if (detects.isEmpty()) return
+                _uiState.update { cur ->
+                    cur.copy(status = cur.status.copy(detects = detects))
+                }
+            }
+
+            override fun onCalibrationEnded() {
+                refreshAll()
+            }
+        },
+    )
+
     private var eventSource: EventSource? = null
     private var sseReconnectJob: Job? = null
     private var clockJob: Job? = null
@@ -102,6 +135,11 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     init {
+        viewModelScope.launch {
+            calibrationController.state.collect { cal ->
+                _uiState.update { it.copy(detectCalibration = cal) }
+            }
+        }
         val cfg = _uiState.value.config
         if (cfg.isConfigured) {
             refreshAll()
@@ -633,7 +671,50 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearDetectPairState() {
+        calibrationController.cancel()
         _uiState.update { it.copy(detectPairing = false, detectPairError = null, detectPairResult = null) }
+    }
+
+    fun startDetectCalibration(
+        nodeId: String,
+        placement: DetectPlacement,
+        fixtureLabel: String,
+        initialOpenCloseState: String = "UNKNOWN",
+        fromPairing: Boolean = false,
+    ): Boolean = calibrationController.start(
+        nodeId = nodeId,
+        placement = placement,
+        fixtureLabel = fixtureLabel,
+        initialOpenCloseState = initialOpenCloseState,
+        fromPairing = fromPairing,
+    )
+
+    fun beginDetectPlacementGuidance() {
+        calibrationController.beginPlacementGuidance()
+    }
+
+    fun proceedDetectOpenCloseTest() {
+        calibrationController.proceedToOpenCloseTest()
+    }
+
+    fun retryDetectCalibrationStep() {
+        calibrationController.retryCurrentStep()
+    }
+
+    fun continueDetectCalibrationAfterTimeout() {
+        calibrationController.continueAfterOpenCloseTimeout()
+    }
+
+    fun finishDetectCalibration() {
+        calibrationController.finishAndVerify()
+    }
+
+    fun restartDetectCalibration() {
+        calibrationController.restart()
+    }
+
+    fun cancelDetectCalibration() {
+        calibrationController.cancel()
     }
 
     fun saveEmergencyContacts(contacts: List<EmergencyContact>) {
@@ -756,6 +837,12 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
                 lastStateSignature = sig
                 if (changed) refreshHistoryOnly()
                 syncClockTicker(st)
+                val activeCalNode = _uiState.value.detectCalibration.nodeId
+                if (activeCalNode.isNotBlank()) {
+                    st.detects.firstOrNull { it.nodeId.equals(activeCalNode, ignoreCase = true) }?.let { det ->
+                        calibrationController.syncExternalSensorState(det.nodeId, det.openCloseState)
+                    }
+                }
                 _uiState.update { cur ->
                     val connResult = if (cur.connectionTestResult?.startsWith("Saved") == true) {
                         if (st.online) "Connected to your Nest Guard" else "Connected • Nest Guard is offline"
@@ -1115,6 +1202,7 @@ class GuardViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        calibrationController.cancel()
         eventSource?.cancel()
         sseReconnectJob?.cancel()
         networkCallback?.let {

@@ -79,9 +79,9 @@ Open the printed link (or scan the terminal QR code) from any computer or phone 
 
 ![Guided Setup Wizard — Step 4 (Phone QR & Apple HomeKit)](screenshots/setup-wizard-qr.png)
 
-1. **Download the v1.1.2 companion app** directly from the wizard (or **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)**):
-   - **Android:** `NestSecureResurrection-v1.1.2.apk`
-   - **iOS:** `NestSecureResurrection-v1.1.2.ipa` *(install free via SideStore, Sideloadly, or AltStore — see [IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md))*
+1. **Download the v1.1.3 companion app** directly from the wizard (or **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)**):
+   - **Android:** `NestSecureResurrection-v1.1.3.apk`
+   - **iOS:** `NestSecureResurrection-v1.1.3.ipa` *(install free via SideStore, Sideloadly, or AltStore — see [IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md))*
 2. **1-Scan Phone QR:** Open the Nest Guard app → tap **Scan Server QR Code** → scan the QR shown in Step 4. (If you're using Tailscale or a custom HTTPS URL, edit the **Server URL** box first and click **Update QR Code**.)
 3. **Apple HomeKit (if enabled):** Open Apple's built-in **Home** app on iPhone → **`+` → Add Accessory** → scan the HomeKit QR code (or tap *More options → Nest Secure Bridge* and enter the 8-digit setup code).
 
@@ -123,9 +123,9 @@ A freshly factory-reset Nest Guard pulses blue and is not connected to Wi-Fi yet
    - In Step 1 of the browser wizard, click **"My Guard is pulsing blue (not on Wi-Fi yet)"**.
    - Click to scan for your Nest Guard over Bluetooth (`0xFEAF`), enter its **6-character Entry Key** and your **2.4 GHz / home Wi-Fi SSID & password**, and the browser creates a local Weave Fabric and joins Guard to your Wi-Fi automatically.
    - *(Note: Web Bluetooth requires Chrome/Edge on `http://localhost` or HTTPS; if you're opening the wizard over plain LAN HTTP or Safari/Firefox, use option 2, 3, or 4 below!)*
-2. **Native Android App (`NestSecureResurrection-v1.1.2.apk`):**
+2. **Native Android App (`NestSecureResurrection-v1.1.3.apk`):**
    - Open the app → tap **"Put factory-reset Guard on Wi-Fi (Bluetooth)"** on the welcome screen (or in **Settings**) → scan, enter Entry Key + Wi-Fi credentials, and it connects Guard to Wi-Fi right from your phone!
-3. **Native iOS App (`NestSecureResurrection-v1.1.2.ipa`):**
+3. **Native iOS App (`NestSecureResurrection-v1.1.3.ipa`):**
    - Open the app on iPhone → tap **"Put Guard on Wi-Fi (Bluetooth)"** on the welcome screen (or in **Settings**) → scan, enter Entry Key + Wi-Fi credentials, and connect Guard over CoreBluetooth!
 4. **CLI Fallback (Mac or Linux laptop with Bluetooth):**
    ```bash
@@ -189,7 +189,7 @@ docker compose ps
 # Follow live logs
 docker compose logs -f
 
-# Update to the latest published v1.1.2+ image
+# Update to the latest published v1.1.3+ image
 docker compose pull && docker compose up -d
 
 # Stop everything (all pairing data, keys & history stay safely in ./data)

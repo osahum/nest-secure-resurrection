@@ -64,6 +64,7 @@ final class GuardAppStore {
     private var sseBackoffSec: Double = 2.0
     private var lastAcPresent: Bool?
     private var lastOnline: Bool?
+    private var bannerIsRefreshError = false
 
     var isPinSheetPresented: Bool {
         pinSheetMode != nil || pinSheetEndPanic
@@ -80,10 +81,10 @@ final class GuardAppStore {
 
     func onForeground() {
         guard config.isConfigured else { return }
-        sseBackoffSec = 2.0
         startFallbackPoll()
         syncClockTicker(for: status)
-        if !sseConnected {
+        if !sseConnected && (sseTask == nil || sseBackoffSec > 2.0) {
+            sseBackoffSec = 2.0
             reconnectSSE()
         }
         Task { await refreshAll() }
@@ -107,6 +108,7 @@ final class GuardAppStore {
         if reconnect {
             connectionTestResult = clean.isConfigured ? "Saved. Connecting…" : "Saved."
             bannerMessage = nil
+            bannerIsRefreshError = false
             if clean.isConfigured {
                 Task { await refreshAll() }
                 reconnectSSE()
@@ -152,7 +154,9 @@ final class GuardAppStore {
                 try? await Task.sleep(for: .seconds(wait))
                 if !Task.isCancelled {
                     self.reconnectSSE()
-                    await self.refreshAll()
+                    Task { [weak self] in
+                        await self?.refreshAll()
+                    }
                 }
             }
         }
@@ -226,11 +230,21 @@ final class GuardAppStore {
         do {
             let st = try await api.fetchStatus(config: cfg)
             applyLiveStatus(st)
+            if bannerIsRefreshError {
+                bannerMessage = nil
+                bannerIsRefreshError = false
+            }
         } catch {
-            bannerMessage = error.localizedDescription
+            if !Task.isCancelled && !RequestErrorHelper.isCancellation(error) {
+                bannerMessage = error.localizedDescription
+                bannerIsRefreshError = true
+            }
         }
+        guard !Task.isCancelled else { return }
         await refreshHistoryOnly()
+        guard !Task.isCancelled else { return }
         await refreshPeopleAndTags()
+        guard !Task.isCancelled else { return }
         await refreshHomeKitStatus()
     }
 
@@ -238,12 +252,14 @@ final class GuardAppStore {
         guard config.isConfigured else { return }
         historyLoading = true
         historyError = nil
+        defer { historyLoading = false }
         do {
             history = try await api.fetchHistory(config: config, limit: 300, days: historyLookbackDays)
         } catch {
-            historyError = error.localizedDescription
+            if !Task.isCancelled && !RequestErrorHelper.isCancellation(error) {
+                historyError = error.localizedDescription
+            }
         }
-        historyLoading = false
     }
 
     func refreshPeopleAndTags() async {
@@ -270,9 +286,12 @@ final class GuardAppStore {
         do {
             homeKitStatus = try await api.resetHomeKitPairing(config: config)
             Haptics.success()
+            bannerIsRefreshError = false
             bannerMessage = "HomeKit pairing reset. Scan the new QR code in Apple Home."
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
             Haptics.error()
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }
@@ -297,6 +316,7 @@ final class GuardAppStore {
             }
             Haptics.success()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
             connectionTestResult = error.localizedDescription
             Haptics.error()
         }
@@ -363,7 +383,13 @@ final class GuardAppStore {
                 Haptics.error()
             }
         } catch {
-            if isPinSheetPresented { pinSheetError = error.localizedDescription } else { bannerMessage = error.localizedDescription }
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            if isPinSheetPresented {
+                pinSheetError = error.localizedDescription
+            } else {
+                bannerIsRefreshError = false
+                bannerMessage = error.localizedDescription
+            }
             Haptics.error()
         }
     }
@@ -385,6 +411,7 @@ final class GuardAppStore {
                 Haptics.error()
             }
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
             pinSheetError = error.localizedDescription
             Haptics.error()
         }
@@ -396,10 +423,13 @@ final class GuardAppStore {
         defer { commandBusy = false }
         do {
             let res = try await api.sendPanic(config: config, trigger: true)
+            bannerIsRefreshError = false
             bannerMessage = res.ok ? "Panic alarm triggered on Nest Guard" : (res.error ?? "Panic rejected")
             Haptics.warning()
             await refreshAll()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
             Haptics.error()
         }
@@ -415,6 +445,7 @@ final class GuardAppStore {
             if res.ok {
                 dismissPinSheet()
                 activeAlarmBanner = nil
+                bannerIsRefreshError = false
                 bannerMessage = "Panic alarm ended"
                 Haptics.success()
                 await refreshAll()
@@ -423,6 +454,7 @@ final class GuardAppStore {
                 Haptics.error()
             }
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
             pinSheetError = error.localizedDescription
             Haptics.error()
         }
@@ -446,6 +478,8 @@ final class GuardAppStore {
             status.guardOptions = try await api.updateGuardOptions(config: config, options: next)
             Haptics.tap()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }
@@ -461,10 +495,13 @@ final class GuardAppStore {
         defer { optionsSaving = false }
         do {
             status.guardOptions = try await api.resetGuardOptions(config: config)
+            bannerIsRefreshError = false
             bannerMessage = "Alarm options restored to defaults"
             Haptics.success()
             await refreshAll()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }
@@ -477,11 +514,14 @@ final class GuardAppStore {
         do {
             let res = try await api.setMotionTestMode(config: config, enabled: enabled)
             if !res.ok {
+                bannerIsRefreshError = false
                 bannerMessage = res.error ?? "Motion walk test rejected"
                 motionTestActive = status.installationMode == "PIR_TEST"
             }
             await refreshAll()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }
@@ -525,6 +565,7 @@ final class GuardAppStore {
                 status: offlineDetects.isEmpty ? .pass : .warn
             ))
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
             checks.append(DiagnosticCheck(label: "Server Check", detail: error.localizedDescription, status: .fail))
         }
         diagnostics = checks
@@ -545,6 +586,8 @@ final class GuardAppStore {
             }
             Haptics.tap()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }
@@ -555,10 +598,47 @@ final class GuardAppStore {
         defer { detectTestBusy = false }
         do {
             let res = try await api.setDetectTestMode(config: config, nodeId: nodeId, mode: mode)
-            if !res.ok { bannerMessage = res.error ?? "Test mode rejected" }
+            if !res.ok {
+                bannerIsRefreshError = false
+                bannerMessage = res.error ?? "Test mode rejected"
+            }
             await refreshAll()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
+        }
+    }
+
+    func sendDetectTestMode(_ nodeId: String, mode: DetectTestMode) async throws -> CommandResult {
+        guard config.isConfigured else {
+            throw GuardAPIError.invalidURL
+        }
+        return try await api.setDetectTestMode(config: config, nodeId: nodeId, mode: mode.rawValue)
+    }
+
+    func fetchDetect(nodeId: String) async throws -> DetectSensor? {
+        guard config.isConfigured else { return nil }
+        let detects = try await api.fetchDetects(config: config)
+        status.detects = detects
+        return detects.first(where: { $0.nodeId.caseInsensitiveCompare(nodeId) == .orderedSame })
+    }
+
+    /// Best-effort cleanup so dismissing the calibration flow never leaves a Detect stuck in test mode.
+    func exitDetectTestModeBestEffort(_ nodeId: String) {
+        guard config.isConfigured else { return }
+        let cfg = config
+        Task { [weak self] in
+            guard let self else { return }
+            for attempt in 1...2 {
+                if let res = try? await self.api.setDetectTestMode(config: cfg, nodeId: nodeId, mode: DetectTestMode.idle.rawValue), res.ok {
+                    break
+                }
+                if attempt < 2 {
+                    try? await Task.sleep(for: .seconds(2))
+                }
+            }
+            await self.refreshAll()
         }
     }
 
@@ -586,6 +666,7 @@ final class GuardAppStore {
                 Haptics.error()
             }
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
             detectPairError = error.localizedDescription
             Haptics.error()
         }
@@ -602,6 +683,8 @@ final class GuardAppStore {
             await refreshAll()
             return true
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return false }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
             Haptics.error()
             return false
@@ -620,6 +703,8 @@ final class GuardAppStore {
             Haptics.success()
             return true
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return false }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
             Haptics.error()
             return false
@@ -644,6 +729,8 @@ final class GuardAppStore {
             Haptics.success()
             return true
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return false }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
             Haptics.error()
             return false
@@ -660,6 +747,8 @@ final class GuardAppStore {
             Haptics.success()
             return true
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return false }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
             Haptics.error()
             return false
@@ -705,6 +794,7 @@ final class GuardAppStore {
             Haptics.success()
             return true
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return false }
             tagScanError = error.localizedDescription
             Haptics.error()
             return false
@@ -719,6 +809,8 @@ final class GuardAppStore {
             nfcTags = try await api.updateNfcTag(config: config, tokenId: tokenId, label: label, userId: userId, enabled: enabled)
             Haptics.tap()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }
@@ -731,6 +823,8 @@ final class GuardAppStore {
             nfcTags = try await api.deleteNfcTag(config: config, tokenId: tokenId)
             Haptics.success()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }
@@ -742,6 +836,8 @@ final class GuardAppStore {
             await refreshAll()
             Haptics.success()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }
@@ -752,6 +848,8 @@ final class GuardAppStore {
             try await api.triggerTestAlarm(config: config)
             Haptics.warning()
         } catch {
+            guard !RequestErrorHelper.isCancellation(error) else { return }
+            bannerIsRefreshError = false
             bannerMessage = error.localizedDescription
         }
     }

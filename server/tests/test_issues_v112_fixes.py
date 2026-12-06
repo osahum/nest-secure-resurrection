@@ -440,6 +440,19 @@ class IssuesV112ServerFixesTests(unittest.TestCase):
         self.assertIn("GetServiceSettingsPartCount", cpp)
         self.assertIn("build FAILED", cpp)
 
+    def test_portal_guided_detect_open_close_calibration(self) -> None:
+        html = (OWNER_DIR / "wyse_setup_ui.py").read_text(encoding="utf-8")
+        self.assertIn('id="calModalBackdrop"', html)
+        self.assertIn("openCalModal(detObj)", html)
+        self.assertIn('if (placed !== "WALL" && detObj.node_id)', html)
+        self.assertIn('"PLACEMENT_GUIDANCE"', html)
+        self.assertIn('"OPEN_CLOSE_TEST"', html)
+        self.assertIn('"IDLE"', html)
+        self.assertIn("setDetectTestModeWithRetry", html)
+        self.assertIn("waitForDetectState", html)
+        # Ensure closing modal while in test mode sends IDLE cleanup
+        self.assertIn('calState.activeMode !== "IDLE"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

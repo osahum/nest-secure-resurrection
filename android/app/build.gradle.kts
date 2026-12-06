@@ -20,8 +20,8 @@ android {
     applicationId = "com.osahum.nestguard"
     minSdk = 26
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.1.2"
+    versionCode = 7
+    versionName = "1.1.3"
     // Optional build-time defaults via gitignored local.properties (empty by default for public builds).
     buildConfigField(
       "String", "DEFAULT_SERVER_URL",

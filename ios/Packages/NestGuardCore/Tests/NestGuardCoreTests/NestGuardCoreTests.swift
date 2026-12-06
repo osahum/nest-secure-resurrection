@@ -380,4 +380,82 @@ final class NestGuardCoreTests: XCTestCase {
         let otherErr = GuardAPIError.atsBlocked("guard.example.com").errorDescription ?? ""
         XCTAssertTrue(otherErr.contains("App Transport Security"))
     }
+
+    func testRequestErrorCancellationAndRetryClassification() {
+        XCTAssertTrue(RequestErrorHelper.isCancellation(CancellationError()))
+        XCTAssertTrue(RequestErrorHelper.isCancellation(URLError(.cancelled)))
+        XCTAssertTrue(
+            RequestErrorHelper.isCancellation(
+                NSError(domain: NSURLErrorDomain, code: NSURLErrorCancelled, userInfo: nil)
+            )
+        )
+        let wrapped = NSError(
+            domain: "com.osahum.test",
+            code: 1,
+            userInfo: [NSUnderlyingErrorKey: URLError(.cancelled)]
+        )
+        XCTAssertTrue(RequestErrorHelper.isCancellation(wrapped))
+
+        // Non-cancellation errors must still surface to users
+        XCTAssertFalse(RequestErrorHelper.isCancellation(URLError(.timedOut)))
+        XCTAssertFalse(RequestErrorHelper.isCancellation(URLError(.cannotConnectToHost)))
+        XCTAssertFalse(RequestErrorHelper.isCancellation(GuardAPIError.httpError(502, "Bad Gateway")))
+        XCTAssertFalse(RequestErrorHelper.isCancellation(GuardAPIError.invalidURL))
+
+        // Retry classification for sleepy Detect test-mode commands
+        XCTAssertFalse(RequestErrorHelper.isRetryableDetectCommandError(CancellationError()))
+        XCTAssertFalse(RequestErrorHelper.isRetryableDetectCommandError(URLError(.cancelled)))
+        XCTAssertTrue(RequestErrorHelper.isRetryableDetectCommandError(URLError(.timedOut)))
+        XCTAssertTrue(RequestErrorHelper.isRetryableDetectCommandError(GuardAPIError.httpError(502, "Timeout")))
+        XCTAssertTrue(RequestErrorHelper.isRetryableDetectCommandError(GuardAPIError.httpError(504, "Gateway Timeout")))
+        XCTAssertFalse(RequestErrorHelper.isRetryableDetectCommandError(GuardAPIError.httpError(400, "Invalid test mode")))
+        XCTAssertFalse(RequestErrorHelper.isRetryableDetectCommandError(GuardAPIError.httpError(401, "Unauthorized")))
+        XCTAssertFalse(RequestErrorHelper.isRetryableDetectCommandError(GuardAPIError.invalidURL))
+    }
+
+    func testDetectCalibrationHelpersAndOutcomes() {
+        XCTAssertTrue(DetectCalibrationHelper.requiresCalibration(placement: .door))
+        XCTAssertTrue(DetectCalibrationHelper.requiresCalibration(placement: .window))
+        XCTAssertFalse(DetectCalibrationHelper.requiresCalibration(placement: .wall))
+
+        let wallDetect = DetectSensor(nodeId: "18b4300000000009", placement: "WALL", fixtureLabel: "Hallway Motion")
+        let windowDetect = DetectSensor(nodeId: "18b430000000000a", placement: "WINDOW", fixtureLabel: "Kitchen Window")
+        XCTAssertFalse(DetectCalibrationHelper.requiresCalibration(detect: wallDetect))
+        XCTAssertTrue(DetectCalibrationHelper.requiresCalibration(detect: windowDetect))
+
+        XCTAssertEqual(DetectCalibrationHelper.fixtureNoun(for: .door), "door")
+        XCTAssertEqual(DetectCalibrationHelper.fixtureNoun(for: .window), "window")
+        XCTAssertEqual(DetectCalibrationHelper.normalizedOpenCloseState("  closed "), "CLOSED")
+        XCTAssertEqual(DetectCalibrationHelper.normalizedOpenCloseState(nil), "UNKNOWN")
+        XCTAssertTrue(DetectCalibrationHelper.matchesTarget("open", target: .open))
+        XCTAssertFalse(DetectCalibrationHelper.matchesTarget("OPEN", target: .closed))
+
+        // Freshly reset Detect stuck at OPEN requires explicit user confirmation before polling OPEN
+        XCTAssertTrue(DetectCalibrationHelper.needsManualConfirmationBeforePolling(currentRawState: "OPEN", target: .open))
+        XCTAssertFalse(DetectCalibrationHelper.needsManualConfirmationBeforePolling(currentRawState: "CLOSED", target: .open))
+        XCTAssertFalse(DetectCalibrationHelper.needsManualConfirmationBeforePolling(currentRawState: "OPEN", target: .closed))
+
+        // Outcome evaluation matches reference sequence rules
+        let passed = DetectCalibrationHelper.evaluateOutcome(finalRawState: "CLOSED", passedChecks: 4, totalChecks: 4)
+        XCTAssertEqual(passed, .passed(passedChecks: 4, totalChecks: 4))
+        XCTAssertTrue(passed.isSuccess)
+
+        let passedThree = DetectCalibrationHelper.evaluateOutcome(finalRawState: "closed", passedChecks: 3, totalChecks: 4)
+        XCTAssertEqual(passedThree, .passed(passedChecks: 3, totalChecks: 4))
+
+        let slow = DetectCalibrationHelper.evaluateOutcome(finalRawState: "CLOSED", passedChecks: 2, totalChecks: 4)
+        XCTAssertEqual(slow, .passedWithWarning(passedChecks: 2, totalChecks: 4))
+        XCTAssertTrue(slow.isSuccess)
+
+        let stuckOpen = DetectCalibrationHelper.evaluateOutcome(finalRawState: "OPEN", passedChecks: 2, totalChecks: 4)
+        XCTAssertEqual(stuckOpen, .needsRecalibration(reportedState: "OPEN", passedChecks: 2, totalChecks: 4))
+        XCTAssertFalse(stuckOpen.isSuccess)
+
+        // Stage progress numbering
+        XCTAssertEqual(DetectCalibrationHelper.stepNumber(for: .intro), 1)
+        XCTAssertEqual(DetectCalibrationHelper.stepNumber(for: .placementSettling(remainingSeconds: 10, totalSeconds: 25)), 1)
+        XCTAssertEqual(DetectCalibrationHelper.stepNumber(for: .openCloseWaiting(round: 1, totalRounds: 2, expected: .open, elapsedSeconds: 4, timeoutSeconds: 30)), 2)
+        XCTAssertEqual(DetectCalibrationHelper.stepNumber(for: .sendingIdle(attempt: 1, maxAttempts: 5)), 3)
+        XCTAssertEqual(DetectCalibrationHelper.stepNumber(for: .finished(passed)), 3)
+    }
 }

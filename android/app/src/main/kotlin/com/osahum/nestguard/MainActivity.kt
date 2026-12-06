@@ -112,6 +112,11 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.onAppBackgrounded() }
 
     BackHandler(enabled = subScreen != GuardSubScreen.NONE) {
+        when (subScreen) {
+            GuardSubScreen.ADD_DETECT -> vm.clearDetectPairState()
+            GuardSubScreen.DETECT_DEVICE -> vm.cancelDetectCalibration()
+            else -> Unit
+        }
         subScreen = GuardSubScreen.NONE
     }
 
@@ -244,16 +249,40 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
                         events = detectEvents,
                         saving = state.detectSaving,
                         testBusy = state.detectTestModeBusy,
-                        onBack = { subScreen = GuardSubScreen.NONE },
+                        onBack = {
+                            vm.cancelDetectCalibration()
+                            subScreen = GuardSubScreen.NONE
+                        },
                         onUpdateSettings = { upd -> vm.updateDetectSettings(activeDetect.nodeId, upd) },
                         onSetTestMode = { mode -> vm.setDetectTestMode(activeDetect.nodeId, mode) },
-                        onDelete = { vm.deleteDetect(activeDetect.nodeId) { subScreen = GuardSubScreen.NONE } },
+                        onDelete = {
+                            vm.cancelDetectCalibration()
+                            vm.deleteDetect(activeDetect.nodeId) { subScreen = GuardSubScreen.NONE }
+                        },
                         onSeeAllActivity = {
+                            vm.cancelDetectCalibration()
                             historyDeviceFilter = activeDetect.nodeId
                             subScreen = GuardSubScreen.NONE
                             currentTab = GuardTab.HISTORY
                             vm.onTabSelected(GuardTab.HISTORY.label)
                         },
+                        calibrationState = state.detectCalibration,
+                        onStartCalibration = {
+                            vm.startDetectCalibration(
+                                nodeId = activeDetect.nodeId,
+                                placement = activeDetect.placementEnum,
+                                fixtureLabel = activeDetect.fixtureLabel.ifBlank { "Nest Detect" },
+                                initialOpenCloseState = activeDetect.openCloseState,
+                                fromPairing = false,
+                            )
+                        },
+                        onBeginPlacementGuidance = vm::beginDetectPlacementGuidance,
+                        onProceedOpenCloseTest = vm::proceedDetectOpenCloseTest,
+                        onRetryCalibrationStep = vm::retryDetectCalibrationStep,
+                        onContinueAfterOpenCloseTimeout = vm::continueDetectCalibrationAfterTimeout,
+                        onFinishCalibration = vm::finishDetectCalibration,
+                        onRestartCalibration = vm::restartDetectCalibration,
+                        onCancelCalibration = vm::cancelDetectCalibration,
                         modifier = contentModifier,
                     )
                 }
@@ -293,6 +322,23 @@ fun NestGuardRootApp(vm: GuardViewModel = viewModel()) {
                     vm.clearDetectPairState()
                     subScreen = GuardSubScreen.NONE
                 },
+                calibrationState = state.detectCalibration,
+                onStartCalibration = { nodeId, placement, label, initialState ->
+                    vm.startDetectCalibration(
+                        nodeId = nodeId,
+                        placement = placement,
+                        fixtureLabel = label,
+                        initialOpenCloseState = initialState,
+                        fromPairing = true,
+                    )
+                },
+                onBeginPlacementGuidance = vm::beginDetectPlacementGuidance,
+                onProceedOpenCloseTest = vm::proceedDetectOpenCloseTest,
+                onRetryCalibrationStep = vm::retryDetectCalibrationStep,
+                onContinueAfterOpenCloseTimeout = vm::continueDetectCalibrationAfterTimeout,
+                onFinishCalibration = vm::finishDetectCalibration,
+                onRestartCalibration = vm::restartDetectCalibration,
+                onCancelCalibration = vm::cancelDetectCalibration,
                 modifier = contentModifier,
             )
 

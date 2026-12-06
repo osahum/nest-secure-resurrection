@@ -35,10 +35,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,6 +62,9 @@ import com.osahum.nestguard.model.DetectPlacement
 import com.osahum.nestguard.model.DetectSensor
 import com.osahum.nestguard.model.DetectSettingsUpdate
 import com.osahum.nestguard.model.PredefinedRooms
+import com.osahum.nestguard.ui.DetectCalibrationPolicy
+import com.osahum.nestguard.ui.DetectCalibrationState
+import com.osahum.nestguard.ui.components.DetectCalibrationContent
 import com.osahum.nestguard.ui.components.NestDetectArtwork
 import com.osahum.nestguard.ui.components.NestGroupCard
 import com.osahum.nestguard.ui.components.NestInsetDivider
@@ -91,6 +96,15 @@ fun AddDetectScreen(
     onPair: (setupCode: String, placement: String, whereId: Int, whereLabel: String, fixtureLabel: String) -> Unit,
     onSaveConfig: (nodeId: String, update: DetectSettingsUpdate) -> Unit,
     onDone: () -> Unit,
+    calibrationState: DetectCalibrationState = DetectCalibrationState(),
+    onStartCalibration: (nodeId: String, placement: DetectPlacement, fixtureLabel: String, initialOpenCloseState: String) -> Boolean = { _, _, _, _ -> false },
+    onBeginPlacementGuidance: () -> Unit = {},
+    onProceedOpenCloseTest: () -> Unit = {},
+    onRetryCalibrationStep: () -> Unit = {},
+    onContinueAfterOpenCloseTimeout: () -> Unit = {},
+    onFinishCalibration: () -> Unit = {},
+    onRestartCalibration: () -> Unit = {},
+    onCancelCalibration: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var setupCode by remember { mutableStateOf("") }
@@ -107,18 +121,36 @@ fun AddDetectScreen(
     val activeSensor = pairedSensor?.let { ps ->
         liveSensors.firstOrNull { it.nodeId == ps.nodeId } ?: ps
     }
+    val inCalibration = calibrationState.active && calibrationState.fromPairing
     val currentStep = when {
+        inCalibration -> 4
         pairedSensor != null -> 3
         pairing -> 2
         else -> 1
     }
+    val latestInCalibration by rememberUpdatedState(inCalibration)
+    val latestCancelCalibration by rememberUpdatedState(onCancelCalibration)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestInCalibration) {
+                latestCancelCalibration()
+            }
+        }
+    }
 
     NestScreen(
-        title = "Add a Nest Detect",
-        onBack = onBack,
+        title = if (inCalibration) "Set up open & close sensing" else "Add a Nest Detect",
+        onBack = {
+            if (inCalibration) onCancelCalibration()
+            onBack()
+        },
         modifier = modifier,
     ) {
-        AddDetectProgress(current = currentStep)
+        AddDetectProgress(
+            current = currentStep,
+            showCalibrate = DetectCalibrationPolicy.requiresCalibration(placement) || inCalibration,
+        )
         Spacer(Modifier.height(4.dp))
 
         when (currentStep) {
@@ -266,7 +298,7 @@ fun AddDetectScreen(
                 }
             }
 
-            else -> {
+            3 -> {
                 // ── Step 3: place it ──
                 val targetId = activeSensor?.nodeId.orEmpty()
                 val live = activeSensor
@@ -384,11 +416,13 @@ fun AddDetectScreen(
                 }
 
                 Spacer(Modifier.height(8.dp))
+                val needsCalibration = DetectCalibrationPolicy.requiresCalibration(placement)
                 NestPrimaryButton(
-                    text = "Done",
+                    text = if (needsCalibration) "Save & set up sensing" else "Done",
                     enabled = !saving,
                     loading = saving,
                     onClick = {
+                        val finalLabel = fixtureLabel.ifBlank { "Nest Detect" }
                         if (targetId.isNotEmpty()) {
                             onSaveConfig(
                                 targetId,
@@ -398,7 +432,7 @@ fun AddDetectScreen(
                                     minorFixtureType = placement.defaultMinor,
                                     whereId = whereId,
                                     whereLabel = whereLabel,
-                                    fixtureLabel = fixtureLabel.ifBlank { "Nest Detect" },
+                                    fixtureLabel = finalLabel,
                                     quietOpenEnabled = quietOpen,
                                     pathlightMode = pathlight.wireName,
                                     chimeMode = chime.wireName,
@@ -406,6 +440,38 @@ fun AddDetectScreen(
                                 ),
                             )
                         }
+                        if (needsCalibration && targetId.isNotEmpty()) {
+                            val started = onStartCalibration(
+                                targetId,
+                                placement,
+                                finalLabel,
+                                live?.openCloseState ?: "UNKNOWN",
+                            )
+                            if (!started) onDone()
+                        } else {
+                            onDone()
+                        }
+                    },
+                )
+            }
+
+            else -> {
+                // ── Step 4: calibrate open & close sensing (DOOR / WINDOW only) ──
+                DetectCalibrationContent(
+                    state = calibrationState,
+                    skipLabel = "Skip for now",
+                    onBeginPlacement = onBeginPlacementGuidance,
+                    onProceedOpenClose = onProceedOpenCloseTest,
+                    onRetryStep = onRetryCalibrationStep,
+                    onContinueAfterTimeout = onContinueAfterOpenCloseTimeout,
+                    onFinishVerify = onFinishCalibration,
+                    onRestart = onRestartCalibration,
+                    onSkipOrCancel = {
+                        onCancelCalibration()
+                        onDone()
+                    },
+                    onCompleteDone = {
+                        onCancelCalibration()
                         onDone()
                     },
                 )
@@ -446,8 +512,16 @@ private fun InstructionLine(number: Int, text: String) {
 }
 
 @Composable
-private fun AddDetectProgress(current: Int) {
-    val labels = listOf("Get ready", "Connect", "Place it")
+private fun AddDetectProgress(
+    current: Int,
+    showCalibrate: Boolean = true,
+) {
+    val labels = if (showCalibrate) {
+        listOf("Get ready", "Connect", "Place it", "Calibrate")
+    } else {
+        listOf("Get ready", "Connect", "Place it")
+    }
+    val stepWidth = if (showCalibrate) 64.dp else 72.dp
     val inactiveCircleBg = if (nestIsDark()) {
         MaterialTheme.colorScheme.surfaceContainerHigh
     } else {
@@ -480,7 +554,7 @@ private fun AddDetectProgress(current: Int) {
                 label = "addDetectCircle",
             )
             Column(
-                modifier = Modifier.width(72.dp),
+                modifier = Modifier.width(stepWidth),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(

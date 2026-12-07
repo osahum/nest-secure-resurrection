@@ -1643,18 +1643,103 @@ class GoogleHomeBridge:
                 continue
             fixture_label = str(det.get("fixture_label") or "Nest Detect")
             where_label = str(det.get("where_label") or "")
-            placement = str(det.get("placement") or "DOOR")
+            placement = str(det.get("placement") or "DOOR").upper()
+            is_wall = placement == "WALL"
+            is_window = placement == "WINDOW"
+            is_door = not is_wall and not is_window
+            det_traits: list[str] = []
+            det_attrs: dict[str, Any] = {}
+            if not is_wall:
+                det_traits.append("action.devices.traits.OpenClose")
+                det_attrs["discreteOnlyOpenClose"] = True
+                det_attrs["queryOnlyOpenClose"] = True
+            if not is_window:
+                det_traits.append("action.devices.traits.OccupancySensing")
+                det_attrs["occupancySensorConfiguration"] = list(_OCCUPANCY_SENSOR_CONFIG)
+            det_modes: list[dict[str, Any]] = []
+            if not is_wall:
+                det_modes.append(
+                    {
+                        "name": "door_chime",
+                        "name_values": [
+                            {
+                                "name_synonym": ["Door chime", "Open chime", "Chime sound", "Chime"],
+                                "lang": "en",
+                            }
+                        ],
+                        "settings": [
+                            {
+                                "setting_name": "off",
+                                "setting_values": [{"setting_synonym": ["Off", "Silent"], "lang": "en"}],
+                            },
+                            {
+                                "setting_name": "single",
+                                "setting_values": [{"setting_synonym": ["Single", "Single chime"], "lang": "en"}],
+                            },
+                            {
+                                "setting_name": "double",
+                                "setting_values": [{"setting_synonym": ["Double", "Double chime"], "lang": "en"}],
+                            },
+                        ],
+                        "ordered": True,
+                    }
+                )
+            if not is_window:
+                det_modes.append(
+                    {
+                        "name": "pathlight",
+                        "name_values": [
+                            {
+                                "name_synonym": ["Pathlight", "Night light", "Pathlight brightness"],
+                                "lang": "en",
+                            }
+                        ],
+                        "settings": [
+                            {
+                                "setting_name": "off",
+                                "setting_values": [{"setting_synonym": ["Off"], "lang": "en"}],
+                            },
+                            {
+                                "setting_name": "low",
+                                "setting_values": [{"setting_synonym": ["Low", "Dim"], "lang": "en"}],
+                            },
+                            {
+                                "setting_name": "high",
+                                "setting_values": [{"setting_synonym": ["High", "Bright", "On"], "lang": "en"}],
+                            },
+                        ],
+                        "ordered": True,
+                    }
+                )
+            if det_modes:
+                det_traits.append("action.devices.traits.Modes")
+                det_attrs["availableModes"] = det_modes
+            det_toggles: list[dict[str, Any]] = []
+            if not is_wall:
+                det_toggles.append(
+                    {
+                        "name": "quiet_open",
+                        "name_values": [{"name_synonym": ["Quiet Open", "Silent exit"], "lang": "en"}],
+                    }
+                )
+            if is_door:
+                det_toggles.append(
+                    {
+                        "name": "motion_sensor",
+                        "name_values": [{"name_synonym": ["Motion detection", "Motion sensor"], "lang": "en"}],
+                    }
+                )
+            if det_toggles:
+                det_traits.append("action.devices.traits.Toggles")
+                det_attrs["availableToggles"] = det_toggles
+            det_traits.append("action.devices.traits.EnergyStorage")
+            det_attrs["queryOnlyEnergyStorage"] = True
+            det_attrs["isRechargeable"] = False
             devices.append(
                 {
                     "id": f"nest-detect-{node_id}",
                     "type": "action.devices.types.SENSOR",
-                    "traits": [
-                        "action.devices.traits.OpenClose",
-                        "action.devices.traits.OccupancySensing",
-                        "action.devices.traits.Modes",
-                        "action.devices.traits.Toggles",
-                        "action.devices.traits.EnergyStorage",
-                    ],
+                    "traits": det_traits,
                     "name": {
                         "defaultNames": ["Nest Detect"],
                         "name": fixture_label,
@@ -1662,113 +1747,7 @@ class GoogleHomeBridge:
                     },
                     "roomHint": where_label,
                     "willReportState": will_report_state,
-                    "attributes": {
-                        "discreteOnlyOpenClose": True,
-                        "queryOnlyOpenClose": True,
-                        "occupancySensorConfiguration": list(_OCCUPANCY_SENSOR_CONFIG),
-                        "availableModes": [
-                            {
-                                "name": "door_chime",
-                                "name_values": [
-                                    {
-                                        "name_synonym": ["Door chime", "Open chime", "Chime sound", "Chime"],
-                                        "lang": "en",
-                                    }
-                                ],
-                                "settings": [
-                                    {
-                                        "setting_name": "off",
-                                        "setting_values": [
-                                            {
-                                                "setting_synonym": ["Off", "Silent"],
-                                                "lang": "en",
-                                            }
-                                        ],
-                                    },
-                                    {
-                                        "setting_name": "single",
-                                        "setting_values": [
-                                            {
-                                                "setting_synonym": ["Single", "Single chime"],
-                                                "lang": "en",
-                                            }
-                                        ],
-                                    },
-                                    {
-                                        "setting_name": "double",
-                                        "setting_values": [
-                                            {
-                                                "setting_synonym": ["Double", "Double chime"],
-                                                "lang": "en",
-                                            }
-                                        ],
-                                    },
-                                ],
-                                "ordered": True,
-                            },
-                            {
-                                "name": "pathlight",
-                                "name_values": [
-                                    {
-                                        "name_synonym": ["Pathlight", "Night light", "Pathlight brightness"],
-                                        "lang": "en",
-                                    }
-                                ],
-                                "settings": [
-                                    {
-                                        "setting_name": "off",
-                                        "setting_values": [
-                                            {
-                                                "setting_synonym": ["Off"],
-                                                "lang": "en",
-                                            }
-                                        ],
-                                    },
-                                    {
-                                        "setting_name": "low",
-                                        "setting_values": [
-                                            {
-                                                "setting_synonym": ["Low", "Dim"],
-                                                "lang": "en",
-                                            }
-                                        ],
-                                    },
-                                    {
-                                        "setting_name": "high",
-                                        "setting_values": [
-                                            {
-                                                "setting_synonym": ["High", "Bright", "On"],
-                                                "lang": "en",
-                                            }
-                                        ],
-                                    },
-                                ],
-                                "ordered": True,
-                            },
-                        ],
-                        "availableToggles": [
-                            {
-                                "name": "quiet_open",
-                                "name_values": [
-                                    {
-                                        "name_synonym": ["Quiet Open", "Silent exit"],
-                                        "lang": "en",
-                                    }
-                                ],
-                            },
-                            {
-                                "name": "motion_sensor",
-                                "name_values": [
-                                    {
-                                        "name_synonym": ["Motion detection", "Motion sensor"],
-                                        "lang": "en",
-                                    }
-                                ],
-                            },
-                        ],
-                        "queryOnlyEnergyStorage": True,
-                        "isRechargeable": False,
-                    },
+                    "attributes": det_attrs,
                     "deviceInfo": {
                         "manufacturer": "Nest",
                         "model": "Nest Detect",
@@ -1909,21 +1888,21 @@ class GoogleHomeBridge:
     def _build_detect_query_state(det: dict[str, Any], *, include_status: bool = True) -> dict[str, Any]:
         det_online = bool(det.get("online"))
         batt = det.get("battery_status") or det.get("battery_health")
-        is_wall = str(det.get("placement") or "DOOR").upper() == "WALL"
+        placement = str(det.get("placement") or "DOOR").upper()
+        is_wall = placement == "WALL"
+        is_window = placement == "WINDOW"
         state: dict[str, Any] = {
             "online": det_online,
-            "openPercent": 0 if is_wall else (100 if det.get("open_close_state") == "OPEN" else 0),
-            "occupancy": "OCCUPIED" if det.get("motion_detected") else "UNOCCUPIED",
-            "currentModeSettings": {
-                "door_chime": _detect_chime_setting(det.get("chime_mode")),
-                "pathlight": _detect_pathlight_setting(det.get("pathlight_mode")),
-            },
-            "currentToggleSettings": {
-                "quiet_open": bool(det.get("quiet_open_enabled", True)),
-                "motion_sensor": bool(det.get("motion_enabled", True)),
-            },
+            "currentModeSettings": GoogleHomeBridge._detect_mode_settings(det),
             "descriptiveCapacityRemaining": _detect_descriptive_capacity(batt),
         }
+        if not is_wall:
+            state["openPercent"] = 100 if det.get("open_close_state") == "OPEN" else 0
+        if not is_window:
+            state["occupancy"] = "OCCUPIED" if det.get("motion_detected") else "UNOCCUPIED"
+        toggles = GoogleHomeBridge._detect_toggle_settings(det)
+        if toggles:
+            state["currentToggleSettings"] = toggles
         if include_status:
             state["status"] = "SUCCESS" if det_online else "OFFLINE"
         return state
@@ -2170,17 +2149,23 @@ class GoogleHomeBridge:
 
     @staticmethod
     def _detect_mode_settings(det: dict[str, Any]) -> dict[str, str]:
-        return {
-            "door_chime": _detect_chime_setting(det.get("chime_mode")),
-            "pathlight": _detect_pathlight_setting(det.get("pathlight_mode")),
-        }
+        placement = str(det.get("placement") or "DOOR").upper()
+        modes: dict[str, str] = {}
+        if placement != "WALL":
+            modes["door_chime"] = _detect_chime_setting(det.get("chime_mode"))
+        if placement != "WINDOW":
+            modes["pathlight"] = _detect_pathlight_setting(det.get("pathlight_mode"))
+        return modes
 
     @staticmethod
     def _detect_toggle_settings(det: dict[str, Any]) -> dict[str, bool]:
-        return {
-            "quiet_open": bool(det.get("quiet_open_enabled", True)),
-            "motion_sensor": bool(det.get("motion_enabled", True)),
-        }
+        placement = str(det.get("placement") or "DOOR").upper()
+        toggles: dict[str, bool] = {}
+        if placement != "WALL":
+            toggles["quiet_open"] = bool(det.get("quiet_open_enabled", True))
+        if placement not in ("WALL", "WINDOW"):
+            toggles["motion_sensor"] = bool(det.get("motion_enabled", True))
+        return toggles
 
     def _load_or_find_detect_entry(
         self, nid: str, raw: dict[str, Any]

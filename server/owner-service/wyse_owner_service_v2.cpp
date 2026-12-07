@@ -1880,11 +1880,14 @@ static WEAVE_ERROR BuildDetectSettingsNotification(PacketBuffer *buf, uint64_t s
             SuccessOrExit(err);
 
             // 0x235a020b AmbientMotionSettingsTrait (Tag 1 = bool enable_detection)
+            // WALL sensors always use motion; WINDOW sensors are open/close only; DOOR respects user toggle.
+            const bool effectiveMotionEnabled =
+                (dcfg.majorFixtureType == 3U) ? true : ((dcfg.majorFixtureType == 2U) ? false : dcfg.motionEnabled);
             TLVType amEnElContainer = kTLVType_NotSpecified;
             TLVType amEnDataContainer = kTLVType_NotSpecified;
             err = BeginServiceDataElement(writer, 0x235a020bU, detectNodeId, dataVer, amEnElContainer, amEnDataContainer);
             SuccessOrExit(err);
-            err = writer.PutBoolean(ContextTag(1), dcfg.motionEnabled && cfg.motionDetectionEnabled);
+            err = writer.PutBoolean(ContextTag(1), effectiveMotionEnabled && cfg.motionDetectionEnabled);
             SuccessOrExit(err);
             err = writer.EndContainer(amEnDataContainer);
             SuccessOrExit(err);
@@ -1902,7 +1905,7 @@ static WEAVE_ERROR BuildDetectSettingsNotification(PacketBuffer *buf, uint64_t s
             TLVType ocDataContainer = kTLVType_NotSpecified;
             err = BeginServiceDataElement(writer, 0x235a0211U, detectNodeId, dataVer, ocElContainer, ocDataContainer);
             SuccessOrExit(err);
-            err = writer.PutBoolean(ContextTag(1), dcfg.quietOpenEnabled && cfg.bypassFeatureEnabled);
+            err = writer.PutBoolean(ContextTag(1), (dcfg.majorFixtureType != 3U) && dcfg.quietOpenEnabled && cfg.bypassFeatureEnabled);
             SuccessOrExit(err);
             err = writer.EndContainer(ocDataContainer);
             SuccessOrExit(err);
@@ -1912,9 +1915,11 @@ static WEAVE_ERROR BuildDetectSettingsNotification(PacketBuffer *buf, uint64_t s
 
             TLVType plElContainer = kTLVType_NotSpecified;
             TLVType plDataContainer = kTLVType_NotSpecified;
-            uint32_t plBrightness = (dcfg.pathlightBrightness >= 1U && dcfg.pathlightBrightness <= 4U)
-                                        ? dcfg.pathlightBrightness
-                                        : 2U;
+            uint32_t plBrightness = (dcfg.majorFixtureType == 2U)
+                                        ? 1U
+                                        : ((dcfg.pathlightBrightness >= 1U && dcfg.pathlightBrightness <= 4U)
+                                               ? dcfg.pathlightBrightness
+                                               : 2U);
             err = BeginServiceDataElement(writer, 0x235a020fU, detectNodeId, dataVer, plElContainer, plDataContainer);
             SuccessOrExit(err);
             err = writer.Put(ContextTag(1), plBrightness);
@@ -2415,15 +2420,17 @@ static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t 
              peerIt != activePeerIds.end(); ++peerIt)
         {
             const DetectSettingsEntry dcfg = FindDetectSettings(cfg, *peerIt);
-            const bool detHomeMotion = cfg.motionDetectionEnabled && dcfg.motionEnabled && cfg.homeMotionEnabled && dcfg.homeEnabled;
-            const bool detAwayMotion = cfg.motionDetectionEnabled && dcfg.motionEnabled && cfg.awayMotionEnabled && dcfg.awayEnabled;
+            const bool effectiveMotionEnabled =
+                (dcfg.majorFixtureType == 3U) ? true : ((dcfg.majorFixtureType == 2U) ? false : dcfg.motionEnabled);
+            const bool detHomeMotion = cfg.motionDetectionEnabled && effectiveMotionEnabled && cfg.homeMotionEnabled && dcfg.homeEnabled;
+            const bool detAwayMotion = cfg.motionDetectionEnabled && effectiveMotionEnabled && cfg.awayMotionEnabled && dcfg.awayEnabled;
             for (int i = 0; i < 2; ++i) {
                 err = addRule(*peerIt, kSl1States[i], 7U, detHomeMotion);
                 SuccessOrExit(err);
                 err = addRule(*peerIt, kSl2States[i], 7U, detAwayMotion);
                 SuccessOrExit(err);
             }
-            if (!dcfg.homeEnabled || !dcfg.awayEnabled) {
+            if (dcfg.majorFixtureType != 3U && (!dcfg.homeEnabled || !dcfg.awayEnabled)) {
                 const uint32_t openFact = (dcfg.majorFixtureType == 2U) ? 4U : 1U; // 4=OPEN_WINDOW, 1=OPEN_DOOR
                 for (int i = 0; i < 2; ++i) {
                     err = addRule(*peerIt, kSl1States[i], openFact, dcfg.homeEnabled);

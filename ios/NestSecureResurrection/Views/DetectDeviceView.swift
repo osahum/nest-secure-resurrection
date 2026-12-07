@@ -40,7 +40,7 @@ struct DetectDeviceView: View {
                                     if det.placementEnum != .wall {
                                         StatusPill(text: det.isOpen ? "Open" : "Closed", color: det.isOpen ? .orange : .green)
                                     }
-                                    if det.motionDetected {
+                                    if det.placementEnum != .window && det.motionDetected {
                                         StatusPill(text: "Motion", color: .blue)
                                     }
                                     if det.hasBatteryIssue {
@@ -54,9 +54,11 @@ struct DetectDeviceView: View {
 
                     Section("Sensor Telemetry") {
                         if det.placementEnum != .wall {
-                            LabeledContent("Door / Window", value: det.openCloseState.capitalized)
+                            LabeledContent(det.placementEnum == .window ? "Window" : "Door", value: det.openCloseState.capitalized)
                         }
-                        LabeledContent("Motion", value: det.motionDetected ? "Detected" : "Clear")
+                        if det.placementEnum != .window {
+                            LabeledContent("Motion", value: det.motionDetected ? "Detected" : "Clear")
+                        }
                         LabeledContent("Tamper", value: det.tamperState.capitalized)
                         LabeledContent("Battery Health", value: det.effectiveBatteryHealth)
                         if let v = det.batteryVoltageV {
@@ -91,7 +93,11 @@ struct DetectDeviceView: View {
                                     minorFixtureType: placement.defaultMinor,
                                     whereId: roomId,
                                     whereLabel: roomName,
-                                    fixtureLabel: clean.isEmpty ? det.fixtureLabel : clean
+                                    fixtureLabel: clean.isEmpty ? det.fixtureLabel : clean,
+                                    quietOpenEnabled: placement == .wall ? false : nil,
+                                    pathlightMode: placement == .window ? DetectPathlight.off.rawValue : nil,
+                                    chimeMode: placement == .wall ? DetectChime.off.rawValue : nil,
+                                    motionEnabled: placement == .wall ? true : (placement == .window ? false : nil)
                                 ))
                             }
                         }
@@ -99,14 +105,16 @@ struct DetectDeviceView: View {
                     }
 
                     Section("Sensor Behavior") {
-                        Picker("Pathlight", selection: $pathlight) {
-                            ForEach(DetectPathlight.allCases) { m in
-                                Text(m.label).tag(m)
+                        if det.placementEnum != .window {
+                            Picker("Pathlight", selection: $pathlight) {
+                                ForEach(DetectPathlight.allCases) { m in
+                                    Text(m.label).tag(m)
+                                }
                             }
-                        }
-                        .onChange(of: pathlight) { _, newValue in
-                            guard newValue != det.pathlightEnum else { return }
-                            Task { await store.updateDetect(det.nodeId, update: DetectSettingsUpdate(pathlightMode: newValue.rawValue)) }
+                            .onChange(of: pathlight) { _, newValue in
+                                guard newValue != det.pathlightEnum else { return }
+                                Task { await store.updateDetect(det.nodeId, update: DetectSettingsUpdate(pathlightMode: newValue.rawValue)) }
+                            }
                         }
 
                         if det.placementEnum != .wall {
@@ -126,10 +134,12 @@ struct DetectDeviceView: View {
                             ))
                         }
 
-                        Toggle("Motion Detection", isOn: Binding(
-                            get: { det.motionEnabled },
-                            set: { v in Task { await store.updateDetect(det.nodeId, update: DetectSettingsUpdate(motionEnabled: v)) } }
-                        ))
+                        if det.placementEnum == .door {
+                            Toggle("Motion Detection", isOn: Binding(
+                                get: { det.motionEnabled },
+                                set: { v in Task { await store.updateDetect(det.nodeId, update: DetectSettingsUpdate(motionEnabled: v)) } }
+                            ))
+                        }
                     }
 
                     Section("Security Participation") {
@@ -160,10 +170,12 @@ struct DetectDeviceView: View {
                     }
 
                     Section("Sensor Test") {
-                        Button("Start Motion Walk Test") {
-                            Task { await store.setDetectTestMode(det.nodeId, mode: DetectTestMode.pirTest.rawValue) }
+                        if det.placementEnum != .window {
+                            Button("Start Motion Walk Test") {
+                                Task { await store.setDetectTestMode(det.nodeId, mode: DetectTestMode.pirTest.rawValue) }
+                            }
+                            .disabled(store.detectTestBusy || !det.online)
                         }
-                        .disabled(store.detectTestBusy || !det.online)
 
                         if det.placementEnum != .wall {
                             Button("Start Open/Close Test") {

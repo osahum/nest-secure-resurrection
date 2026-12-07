@@ -296,18 +296,22 @@ fun DetectDeviceScreen(
         )
 
         // ── Everyday ──
+        val isDoor = placement == DetectPlacement.DOOR
+        val isWindow = placement == DetectPlacement.WINDOW
         NestSectionHeader("Everyday")
         NestGroupCard {
-            NestChoiceRow(
-                title = "Pathlight",
-                subtitle = "Lights your way in the dark",
-                options = DetectPathlight.entries.toList(),
-                selected = detect.pathlightEnum,
-                label = { it.label },
-                onSelect = { onUpdateSettings(DetectSettingsUpdate(pathlightMode = it.wireName)) },
-            )
-            NestInsetDivider()
+            if (!isWindow) {
+                NestChoiceRow(
+                    title = "Pathlight",
+                    subtitle = "Lights your way in the dark",
+                    options = DetectPathlight.entries.toList(),
+                    selected = detect.pathlightEnum,
+                    label = { it.label },
+                    onSelect = { onUpdateSettings(DetectSettingsUpdate(pathlightMode = it.wireName)) },
+                )
+            }
             if (!isWall) {
+                if (!isWindow) NestInsetDivider()
                 NestChoiceRow(
                     title = "Open chime",
                     subtitle = "Plays a soft tone on Nest Guard when opened",
@@ -323,20 +327,26 @@ fun DetectDeviceScreen(
                     onSelect = { onUpdateSettings(DetectSettingsUpdate(chimeMode = it.wireName)) },
                 )
                 NestInsetDivider()
+                NestToggleRow(
+                    title = "Quiet Open",
+                    subtitle = if (isWindow) {
+                        "Press the sensor's button to open this window without a chime or alarm"
+                    } else {
+                        "Press the sensor's button to open this door without a chime or alarm"
+                    },
+                    checked = detect.quietOpenEnabled,
+                    onCheckedChange = { onUpdateSettings(DetectSettingsUpdate(quietOpenEnabled = it)) },
+                )
             }
-            NestToggleRow(
-                title = "Quiet Open",
-                subtitle = "Press the sensor's button to open without a chime or alarm",
-                checked = detect.quietOpenEnabled,
-                onCheckedChange = { onUpdateSettings(DetectSettingsUpdate(quietOpenEnabled = it)) },
-            )
-            NestInsetDivider()
-            NestToggleRow(
-                title = "Motion sensing",
-                subtitle = "Notice movement near this sensor",
-                checked = detect.motionEnabled,
-                onCheckedChange = { onUpdateSettings(DetectSettingsUpdate(motionEnabled = it)) },
-            )
+            if (isDoor) {
+                NestInsetDivider()
+                NestToggleRow(
+                    title = "Motion sensing",
+                    subtitle = "Notice movement near this door",
+                    checked = detect.motionEnabled,
+                    onCheckedChange = { onUpdateSettings(DetectSettingsUpdate(motionEnabled = it)) },
+                )
+            }
         }
 
         // ── Where it lives ──
@@ -362,11 +372,16 @@ fun DetectDeviceScreen(
         }
 
         // ── Active during ──
+        val activeTriggerPhrase = when (placement) {
+            DetectPlacement.WALL -> "movement is noticed"
+            DetectPlacement.WINDOW -> "this window opens"
+            DetectPlacement.DOOR -> if (detect.motionEnabled) "this door opens or notices movement" else "this door opens"
+        }
         NestSectionHeader("Active during")
         NestGroupCard {
             NestToggleRow(
                 title = "Home",
-                subtitle = "Alert me when this triggers while Home & Guarding is on",
+                subtitle = "Alert me if $activeTriggerPhrase while Home & Guarding is on",
                 checked = detect.homeEnabled,
                 onCheckedChange = { onUpdateSettings(DetectSettingsUpdate(homeEnabled = it)) },
                 leading = { ModeDot(NestHome) },
@@ -374,7 +389,7 @@ fun DetectDeviceScreen(
             NestInsetDivider(startInset = 40.dp)
             NestToggleRow(
                 title = "Away",
-                subtitle = "Alert me when this triggers while Away & Guarding is on",
+                subtitle = "Alert me if $activeTriggerPhrase while Away & Guarding is on",
                 checked = detect.awayEnabled,
                 onCheckedChange = { onUpdateSettings(DetectSettingsUpdate(awayEnabled = it)) },
                 leading = { ModeDot(NestAway) },
@@ -521,7 +536,14 @@ fun DetectDeviceScreen(
                                         placement = item.wireName,
                                         majorFixtureType = item.majorType,
                                         minorFixtureType = item.defaultMinor,
-                                        motionEnabled = if (item == DetectPlacement.WALL) true else null,
+                                        motionEnabled = when (item) {
+                                            DetectPlacement.WALL -> true
+                                            DetectPlacement.WINDOW -> false
+                                            DetectPlacement.DOOR -> null
+                                        },
+                                        quietOpenEnabled = if (item == DetectPlacement.WALL) false else null,
+                                        chimeMode = if (item == DetectPlacement.WALL) DetectChime.OFF.wireName else null,
+                                        pathlightMode = if (item == DetectPlacement.WINDOW) DetectPathlight.OFF.wireName else null,
                                     ),
                                 )
                                 sheet = null
@@ -533,11 +555,16 @@ fun DetectDeviceScreen(
         }
 
         DetectSheet.TEST -> {
+            val isWindowTest = placement == DetectPlacement.WINDOW
             NestBottomSheet(
                 onDismiss = { sheet = null },
                 title = "Test this sensor",
                 subtitle = if (detect.online) {
-                    if (isWall) "Walk past the sensor and watch it react." else "Open and close the door to see it react."
+                    when (placement) {
+                        DetectPlacement.WALL -> "Walk past the sensor and watch it react."
+                        DetectPlacement.WINDOW -> "Open and close the window to see it react."
+                        DetectPlacement.DOOR -> "Open and close the door to see it react."
+                    }
                 } else {
                     "Press the sensor's button to wake it up first."
                 },
@@ -564,7 +591,9 @@ fun DetectDeviceScreen(
                         loading = testBusy,
                         onClick = { onSetTestMode("OPEN_CLOSE_TEST") },
                     )
-                    Spacer(Modifier.height(10.dp))
+                    if (!isWindowTest) {
+                        Spacer(Modifier.height(10.dp))
+                    }
                 }
                 if (isWall) {
                     NestPrimaryButton(
@@ -573,7 +602,7 @@ fun DetectDeviceScreen(
                         loading = testBusy,
                         onClick = { onSetTestMode("PIR_TEST") },
                     )
-                } else {
+                } else if (!isWindowTest) {
                     NestSecondaryButton(
                         text = "Test movement instead",
                         enabled = detect.online && !testBusy,

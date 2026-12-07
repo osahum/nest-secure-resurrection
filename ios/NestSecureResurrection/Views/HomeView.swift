@@ -405,7 +405,7 @@ private struct DetectRowView: View {
                         color: detect.isOpen ? .orange : .green
                     )
                 }
-                if detect.motionDetected {
+                if detect.placementEnum != .window && detect.motionDetected {
                     StatusPill(text: "Motion", color: .blue)
                 }
                 if detect.hasBatteryIssue {

@@ -686,7 +686,7 @@ public struct DetectSensor: Codable, Equatable, Sendable, Identifiable {
     }
 
     public var hasBatteryIssue: Bool { effectiveBatteryHealth != "OK" }
-    public var isOpen: Bool { openCloseState.uppercased() == "OPEN" }
+    public var isOpen: Bool { placementEnum != .wall && openCloseState.uppercased() == "OPEN" }
 
     public init(
         nodeId: String = "",

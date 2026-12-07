@@ -62,6 +62,7 @@ import com.osahum.nestguard.BuildConfig
 import com.osahum.nestguard.data.ServerConfig
 import com.osahum.nestguard.model.AlarmState
 import com.osahum.nestguard.model.ArmMode
+import com.osahum.nestguard.model.DetectPlacement
 import com.osahum.nestguard.model.DiagnosticCheck
 import com.osahum.nestguard.model.EmergencyContact
 import com.osahum.nestguard.model.GuardStatus
@@ -198,9 +199,12 @@ fun SettingsScreen(
                 )
                 status.detects.forEach { det ->
                     NestInsetDivider(startInset = 70.dp)
+                    val isWall = det.placementEnum == DetectPlacement.WALL
+                    val isOpen = !isWall && det.openCloseState == "OPEN"
                     val stateLabel = when {
                         !det.online -> "Offline"
-                        det.openCloseState == "OPEN" -> "Open"
+                        isWall -> if (det.motionDetected) "Movement" else "Quiet"
+                        isOpen -> "Open"
                         det.openCloseState == "CLOSED" -> "Closed"
                         else -> "Online"
                     }
@@ -211,7 +215,7 @@ fun SettingsScreen(
                             NestDetectArtwork(
                                 size = 40.dp,
                                 placement = det.placement,
-                                isOpen = det.openCloseState == "OPEN",
+                                isOpen = isOpen,
                                 isOffline = !det.online,
                             )
                         },

@@ -1909,9 +1909,10 @@ class GoogleHomeBridge:
     def _build_detect_query_state(det: dict[str, Any], *, include_status: bool = True) -> dict[str, Any]:
         det_online = bool(det.get("online"))
         batt = det.get("battery_status") or det.get("battery_health")
+        is_wall = str(det.get("placement") or "DOOR").upper() == "WALL"
         state: dict[str, Any] = {
             "online": det_online,
-            "openPercent": 100 if det.get("open_close_state") == "OPEN" else 0,
+            "openPercent": 0 if is_wall else (100 if det.get("open_close_state") == "OPEN" else 0),
             "occupancy": "OCCUPIED" if det.get("motion_detected") else "UNOCCUPIED",
             "currentModeSettings": {
                 "door_chime": _detect_chime_setting(det.get("chime_mode")),

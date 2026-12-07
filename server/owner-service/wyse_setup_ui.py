@@ -1236,7 +1236,8 @@ function renderSensorTiles(container, detects) {
   for (const d of detects) {
     const tile = document.createElement("div");
     tile.className = "sensor-tile";
-    const isOpen = String(d.open_close_state || "").toUpperCase() === "OPEN";
+    const placementUpper = String(d.placement || "").toUpperCase();
+    const isOpen = placementUpper !== "WALL" && String(d.open_close_state || "").toUpperCase() === "OPEN";
     const isOnline = d.online !== false;
     const ringColor = !isOnline ? "var(--err)" : (isOpen ? "var(--warn)" : "var(--ok)");
     const svgWrap = document.createElement("div");
@@ -1261,7 +1262,6 @@ function renderSensorTiles(container, detects) {
       parts.push("Battery: " + d.battery_health);
     }
     subEl.textContent = parts.join(" · ") || "Nest Detect";
-    const placementUpper = String(d.placement || "").toUpperCase();
     const badge = document.createElement("span");
     if (!isOnline) {
       badge.className = "pill err"; badge.textContent = "Offline";

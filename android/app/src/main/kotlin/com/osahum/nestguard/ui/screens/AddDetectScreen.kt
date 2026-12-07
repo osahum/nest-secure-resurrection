@@ -312,7 +312,7 @@ fun AddDetectScreen(
                         NestDetectArtwork(
                             size = 112.dp,
                             placement = placement.wireName,
-                            isOpen = live?.online == true && live.openCloseState == "OPEN",
+                            isOpen = live?.online == true && live.placementEnum != DetectPlacement.WALL && live.openCloseState == "OPEN",
                             isOffline = live?.online != true,
                         )
                         Spacer(Modifier.height(14.dp))

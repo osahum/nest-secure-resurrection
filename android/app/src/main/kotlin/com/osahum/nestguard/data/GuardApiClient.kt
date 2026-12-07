@@ -34,6 +34,7 @@ import okhttp3.sse.EventSources
 
 class GuardApiClient {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val optionsJson = Json(json) { encodeDefaults = true }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     private val client = OkHttpClient.Builder()
@@ -190,11 +191,14 @@ class GuardApiClient {
         executeRaw(authedBuilder(cfg, "/api/v1/test-alarm").post(body).build())
     }
 
+    internal fun encodeGuardOptions(options: GuardHardwareOptions): String =
+        optionsJson.encodeToString(GuardHardwareOptions.serializer(), options)
+
     suspend fun updateGuardOptions(cfg: ServerConfig, options: GuardHardwareOptions): GuardHardwareOptions =
         withContext(Dispatchers.IO) {
             @Serializable
             data class Resp(val guard_options: GuardHardwareOptions)
-            val body = json.encodeToString(GuardHardwareOptions.serializer(), options).toRequestBody(jsonMedia)
+            val body = encodeGuardOptions(options).toRequestBody(jsonMedia)
             executeJson<Resp>(authedBuilder(cfg, "/api/v1/guard-options").put(body).build()).guard_options
         }
 

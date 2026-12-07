@@ -301,4 +301,26 @@ class GuardModelsTest {
         val garbage = com.osahum.nestguard.data.PairingQrParser.parse("https://example.com/not-nsr")
         assertTrue(garbage is com.osahum.nestguard.data.PairingQrResult.Error)
     }
+
+    @Test
+    fun `encodes default GuardHardwareOptions fields explicitly for PUT guard-options`() {
+        val encoded = com.osahum.nestguard.data.GuardApiClient().encodeGuardOptions(GuardHardwareOptions())
+        val obj = json.parseToJsonElement(encoded) as kotlinx.serialization.json.JsonObject
+
+        assertEquals("60", obj["exit_allowance_sec"]?.toString())
+        assertEquals("30", obj["prealarm_home_sec"]?.toString())
+        assertEquals("30", obj["prealarm_away_sec"]?.toString())
+        assertEquals("false", obj["arming_requires_auth"]?.toString())
+        assertEquals("true", obj["motion_detection_enabled"]?.toString())
+        assertEquals("false", obj["pet_rejection_enabled"]?.toString())
+        assertEquals("true", obj["bypass_feature_enabled"]?.toString())
+        assertEquals("false", obj["home_motion_enabled"]?.toString())
+        assertEquals("true", obj["away_motion_enabled"]?.toString())
+        assertEquals("false", obj["home_glass_break_enabled"]?.toString())
+        assertEquals("true", obj["away_glass_break_enabled"]?.toString())
+        assertEquals("true", obj["microphone_enabled"]?.toString())
+        assertTrue(obj.containsKey("where_id"))
+        assertTrue(obj.containsKey("guard_room"))
+        assertTrue(obj.containsKey("guard_label"))
+    }
 }

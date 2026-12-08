@@ -874,14 +874,14 @@ SETUP_PORTAL_HTML = """<!doctype html>
                 <a class="dl-card" href="https://github.com/osahum/nest-secure-resurrection/releases/latest" target="_blank" rel="noopener noreferrer">
                   <div>
                     <strong>Android App (APK)</strong>
-                    <span>NestSecureResurrection-v1.1.4.apk</span>
+                    <span>NestSecureResurrection-v1.1.5.apk</span>
                   </div>
                   <span class="pill accent">Download</span>
                 </a>
                 <a class="dl-card" href="https://github.com/osahum/nest-secure-resurrection/releases/latest" target="_blank" rel="noopener noreferrer">
                   <div>
                     <strong>iOS App (IPA)</strong>
-                    <span>NestSecureResurrection-v1.1.4.ipa</span>
+                    <span>NestSecureResurrection-v1.1.5.ipa</span>
                   </div>
                   <span class="pill accent">Download</span>
                 </a>

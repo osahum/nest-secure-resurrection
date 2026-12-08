@@ -41,13 +41,13 @@ Unlike Android `.apk` files, Apple does not allow installing unsigned `.ipa` fil
 
 ### Option 1 — SideStore (Easiest Long-Term Free Install — No PC Needed After Setup!)
 
-**SideStore** lets you install the pre-built `NestSecureResurrection-v1.1.4.ipa` using your free Apple ID and automatically refreshes the 7-day signature right on your iPhone over Wi-Fi (no computer required after first-time setup).
+**SideStore** lets you install the pre-built `NestSecureResurrection-v1.1.5.ipa` using your free Apple ID and automatically refreshes the 7-day signature right on your iPhone over Wi-Fi (no computer required after first-time setup).
 
-1. **Download `NestSecureResurrection-v1.1.4.ipa`:**
+1. **Download `NestSecureResurrection-v1.1.5.ipa`:**
    - Grab the latest `.ipa` from the **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** page (or from the **Actions → Build iOS App & Core Tests** artifacts tab).
 2. **Install SideStore once** following the official quickstart at [sidestore.io](https://sidestore.io/) (takes ~5 minutes on Windows, macOS, or Linux).
 3. **Install Nest Guard on iPhone:**
-   - Open `NestSecureResurrection-v1.1.4.ipa` in Safari/Files on your iPhone and share it to **SideStore** (or open SideStore → **My Apps** → **`+`** → pick the `.ipa`).
+   - Open `NestSecureResurrection-v1.1.5.ipa` in Safari/Files on your iPhone and share it to **SideStore** (or open SideStore → **My Apps** → **`+`** → pick the `.ipa`).
    - Sign in with your free Apple ID when prompted.
 4. **Trust the developer certificate on iPhone:**
    - Open iPhone **Settings → General → VPN & Device Management → Developer App** → tap your Apple ID → **Trust**.
@@ -63,9 +63,9 @@ Unlike Android `.apk` files, Apple does not allow installing unsigned `.ipa` fil
 
 ### Option 2 — Sideloadly (Fastest 2-Minute Drag-and-Drop on Mac or Windows)
 
-1. Download `NestSecureResurrection-v1.1.4.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** (or GitHub Actions artifacts).
+1. Download `NestSecureResurrection-v1.1.5.ipa` from **[GitHub Releases](https://github.com/osahum/nest-secure-resurrection/releases)** (or GitHub Actions artifacts).
 2. Install **[Sideloadly](https://sideloadly.io/)** on Windows or macOS.
-3. Plug your iPhone in via USB, drag `NestSecureResurrection-v1.1.4.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
+3. Plug your iPhone in via USB, drag `NestSecureResurrection-v1.1.5.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
 4. On iPhone: **Settings → Privacy & Security → Developer Mode → On**, and **Settings → General → VPN & Device Management → Trust**.
 5. Optional: check **Enable Wi-Fi Sideloading** in Sideloadly so it auto-refreshes every 7 days over home Wi-Fi.
 
@@ -101,8 +101,11 @@ Apple restricts iPhone CoreNFC (`NFCISO7816Tag`) entitlements to paid Apple Deve
 
 Pick whichever option is easiest for you *(huge thanks to `@davezforce` for pioneering and proving the USB PC/SC NFC reader method in #7!)*:
 
-#### Method A — 1-Click in the Web Setup Portal (USB NFC Reader on Your Server)
-Plug any inexpensive CCID-compatible USB contactless NFC reader (such as an **ACR122U** or **Alcor Link AK9567**) into your Raspberry Pi / Linux server:
+#### Method A — Borrow Any Android Phone for 30 Seconds (Free, No Hardware to Buy)
+Install the free `NestSecureResurrection-v1.1.5.apk` on a friend's, family member's, or spare Android phone with NFC → scan the server QR → **Settings → Add a Nest Tag** → tap each Tag to the back of the phone. Once enrolled on your server, you can uninstall the Android app — the Tags stay enrolled permanently on your server and Guard.
+
+#### Method B — 1-Click in the Web Setup Portal (USB NFC Reader on Your Server)
+If you don't have access to an Android phone, plug any inexpensive CCID-compatible USB contactless NFC reader (such as an **ACR122U** or **Alcor Link AK9567**) into your Raspberry Pi / Linux server:
 
 1. **Install PC/SC on the host:**
    ```bash
@@ -119,8 +122,8 @@ Plug any inexpensive CCID-compatible USB contactless NFC reader (such as an **AC
 3. Open your **Web Setup Portal** (`http://<server-ip>:8420`) → Dashboard → **Nest Tags (NFC)** → **+ Add Nest Tag**.
 4. Pick the person, type a Tag name, hold **one** Nest Tag flat on the contactless reader, and click **Scan & Enroll Nest Tag**.
 
-#### Method B — USB NFC Reader on Your Mac, Windows, or Linux Computer
-If your server is tucked away in a closet, plug the USB NFC reader into your laptop/desktop instead and run our guided helper:
+#### Method C — USB or Built-in NFC Reader on Your Mac, Windows, or Linux Computer
+If your server is tucked away in a closet (or your ThinkPad / Dell Latitude / HP EliteBook already has a built-in contactless palmrest reader), run our guided helper directly on your computer:
 
 ```bash
 # Install pyscard once (macOS / Windows: pip install pyscard; Debian/Ubuntu/Pi: sudo apt install pcscd libccid python3-pyscard)
@@ -128,9 +131,6 @@ python3 tools/nest_tag_enroll.py --url http://<your-server-ip>:8420
 ```
 
 It guides you interactively (picks the contactless slot automatically, lists household people as a numbered menu, and lets you enroll multiple Tags in a row). Power users can also pass `--list-users` and `--register --user-id <id> --label "<name>"`.
-
-#### Method C — Borrow Any Android Phone for 30 Seconds
-Install the free `NestSecureResurrection` Android APK on any Android phone with NFC → connect via QR → **Settings → Add a Nest Tag** → tap each Tag to the back of the phone. Once enrolled on your server, you can uninstall the Android app — the Tags stay enrolled permanently.
 
 > **Read-only & private:** All enrollment methods only read the Tag's ID, serial, and P-256 public key and verify a random 16-byte challenge signature — they never write to your Nest Tag.
 

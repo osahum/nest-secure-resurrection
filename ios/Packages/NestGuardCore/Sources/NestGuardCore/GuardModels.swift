@@ -405,9 +405,32 @@ public struct PredefinedRoom: Identifiable, Hashable, Sendable {
         PredefinedRoom(id: 22, name: "Shed"),
     ]
 
+    public static let customRoomTag = -1
+
     public static func name(for id: Int?) -> String? {
         guard let id else { return nil }
         return all.first(where: { $0.id == id })?.name
+    }
+
+    public static func id(forName name: String?) -> Int? {
+        guard let cleaned = name?.trimmingCharacters(in: .whitespacesAndNewlines), !cleaned.isEmpty else {
+            return nil
+        }
+        return all.first(where: { $0.name.caseInsensitiveCompare(cleaned) == .orderedSame })?.id
+    }
+
+    public static func resolvePickerSelection(whereId: Int, whereLabel: String) -> Int {
+        let cleaned = whereLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let matched = id(forName: cleaned) {
+            return matched
+        }
+        if !cleaned.isEmpty {
+            return customRoomTag
+        }
+        if name(for: whereId) != nil {
+            return whereId
+        }
+        return 0
     }
 }
 

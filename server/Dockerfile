@@ -74,11 +74,11 @@ FROM ubuntu:22.04
 ENV DEBIAN_FRONTEND=noninteractive
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libstdc++6 libsqlite3-0 iproute2 python3 python3-six python3-pip openssl tzdata ca-certificates \
+    libstdc++6 libsqlite3-0 libpcsclite1 iproute2 python3 python3-six python3-pyscard python3-pip openssl tzdata ca-certificates \
     && pip3 install --no-cache-dir --prefer-binary 'HAP-python[QRCode]' \
     && apt-get purge -y --auto-remove python3-pip \
     && rm -rf /var/lib/apt/lists/* /root/.cache \
-    && python3 -c "import six, pyhap.accessory_driver, pyhap.accessory, zeroconf, pyqrcode"
+    && python3 -c "import six, smartcard.System, pyhap.accessory_driver, pyhap.accessory, zeroconf, pyqrcode"
 
 COPY --from=builder /build/owner-service/owner-service-v2 /usr/local/bin/owner-service-v2
 COPY --from=builder /build/openweave-build/src/tools/weave/weave /usr/local/bin/weave

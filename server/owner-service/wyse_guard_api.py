@@ -40,6 +40,7 @@ for _cand in (_HERE.parent, _HERE.parent / "enrollment", _HERE.parent / "local-e
         break
 
 import guard_alarm  # type: ignore
+import nest_tag_pcsc  # type: ignore
 import nsr_pair_qr  # type: ignore
 import nsr_setup  # type: ignore
 import wyse_ghome  # type: ignore
@@ -706,16 +707,21 @@ def normalize_detect_entry(raw: dict[str, Any]) -> dict[str, Any]:
     if minor < 1 or minor > max_minor:
         minor = 2 if major == 1 else 1
 
+    where_label_in = str(raw.get("where_label") or "").strip()[:32]
+    matched_id = next(
+        (wid for wid, wname in PREDEFINED_WHERES.items() if wname.lower() == where_label_in.lower()),
+        None,
+    )
     where_raw = raw.get("where_id")
-    if isinstance(where_raw, int) and where_raw in PREDEFINED_WHERES:
-        where_id = where_raw
-        where_label = str(raw.get("where_label") or PREDEFINED_WHERES[where_id]).strip()[:32]
+    if isinstance(where_raw, int) and not isinstance(where_raw, bool) and where_raw in PREDEFINED_WHERES:
+        if where_raw == 0 and where_label_in and matched_id is not None and matched_id != 0:
+            # Self-heal portal-paired Detects saved with where_id=0 alongside a predefined room label.
+            where_id = matched_id
+            where_label = PREDEFINED_WHERES[matched_id]
+        else:
+            where_id = where_raw
+            where_label = where_label_in or PREDEFINED_WHERES[where_id]
     else:
-        where_label_in = str(raw.get("where_label") or "").strip()[:32]
-        matched_id = next(
-            (wid for wid, wname in PREDEFINED_WHERES.items() if wname.lower() == where_label_in.lower()),
-            None,
-        )
         where_id = matched_id if matched_id is not None else 0
         where_label = where_label_in or PREDEFINED_WHERES[where_id]
 
@@ -3180,6 +3186,10 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
+            if path == "/api/v1/nfc-tags/usb-readers":
+                self._send_json(HTTPStatus.OK, nest_tag_pcsc.list_pcsc_readers())
+                return
+
             if path == "/api/v1/settings":
                 raw = load_settings_raw(ctx.settings_file)
                 opts = normalize_guard_options(raw)
@@ -3419,12 +3429,32 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.CREATED, {"user": public_user_view(new_user, tz_off)})
                 return
 
-            if path == "/api/v1/nfc-tags":
-                token_id = str(body.get("token_id") or "").strip().lower()
+            if path in ("/api/v1/nfc-tags", "/api/v1/nfc-tags/enroll-usb"):
+                tag_payload = dict(body)
+                reader_used: str | None = None
+                if path == "/api/v1/nfc-tags/enroll-usb":
+                    reader_idx_raw = body.get("reader_index")
+                    reader_idx: int | None = None
+                    if reader_idx_raw is not None and str(reader_idx_raw).strip() != "":
+                        try:
+                            reader_idx = int(reader_idx_raw)
+                        except (TypeError, ValueError):
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid USB reader index"})
+                            return
+                    try:
+                        scanned = nest_tag_pcsc.read_nest_tag(reader_index=reader_idx)
+                    except nest_tag_pcsc.NestTagReadError as exc:
+                        self._send_json(HTTPStatus(exc.status_code), {"error": exc.message})
+                        return
+                    reader_used = str(scanned.get("reader") or "")
+                    for k in ("token_id", "serial", "public_key_hex", "challenge_hex", "signature_hex"):
+                        tag_payload[k] = scanned[k]
+
+                token_id = str(tag_payload.get("token_id") or "").strip().lower()
                 if not _TOKEN_ID_RE.match(token_id) or int(token_id, 16) == 0:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Nest Tag ID"})
                     return
-                key_hex = str(body.get("public_key_hex") or "").strip().lower()
+                key_hex = str(tag_payload.get("public_key_hex") or "").strip().lower()
                 try:
                     pub_bytes = bytes.fromhex(key_hex)
                 except ValueError:
@@ -3433,8 +3463,8 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Invalid Nest Tag public key"})
                     return
 
-                chal_hex = str(body.get("challenge_hex") or "").strip()
-                sig_hex = str(body.get("signature_hex") or "").strip()
+                chal_hex = str(tag_payload.get("challenge_hex") or "").strip()
+                sig_hex = str(tag_payload.get("signature_hex") or "").strip()
                 if chal_hex or sig_hex:
                     try:
                         chal_bytes = bytes.fromhex(chal_hex)
@@ -3449,13 +3479,13 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                 with ctx._settings_lock:
                     raw = load_settings_raw(ctx.settings_file)
                     users = _normalize_users_from_settings(raw)
-                    person = _find_person(users, body.get("user_id"))
+                    person = _find_person(users, tag_payload.get("user_id"))
                     if person is None:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Assigned person not found"})
                         return
 
                     tokens = _normalize_nfc_tokens(raw.get("nfc_tokens"))
-                    serial = re.sub(r"[^A-Za-z0-9_-]", "", str(body.get("serial") or ""))[:32]
+                    serial = re.sub(r"[^A-Za-z0-9_-]", "", str(tag_payload.get("serial") or ""))[:32]
                     default_label = f"{person['name']}'s Tag" if person.get("name") else "Nest Tag"
                     existing_tag = next((t for t in tokens if t["token_id"] == token_id), None)
                     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -3463,11 +3493,11 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                         existing_tag["public_key_hex"] = key_hex
                         if serial:
                             existing_tag["serial"] = serial
-                        if "label" in body:
-                            existing_tag["label"] = _clean_tag_label(body.get("label"), default=existing_tag["label"])
+                        if "label" in tag_payload:
+                            existing_tag["label"] = _clean_tag_label(tag_payload.get("label"), default=existing_tag["label"])
                         existing_tag["user_id"] = str(person["user_id"]).lower()
-                        if "enabled" in body:
-                            existing_tag["tag_on"] = bool(body.get("enabled"))
+                        if "enabled" in tag_payload:
+                            existing_tag["tag_on"] = bool(tag_payload.get("enabled"))
                         else:
                             existing_tag["tag_on"] = True
                         updated = True
@@ -3489,9 +3519,9 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                                 "user_id": str(person["user_id"]).lower(),
                                 "public_key_hex": key_hex,
                                 "serial": serial,
-                                "label": _clean_tag_label(body.get("label"), default=default_label),
-                                "tag_on": bool(body.get("enabled", True)),
-                                "enabled": bool(body.get("enabled", True)),
+                                "label": _clean_tag_label(tag_payload.get("label"), default=default_label),
+                                "tag_on": bool(tag_payload.get("enabled", True)),
+                                "enabled": bool(tag_payload.get("enabled", True)),
                                 "added_utc": now_utc,
                             }
                         )
@@ -3500,15 +3530,16 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     saved = save_settings_with_users(ctx.settings_file, users, nfc_tokens=tokens)
                 saved_tokens = saved.get("nfc_tokens") or []
                 saved_entry = next((t for t in saved_tokens if t["token_id"] == token_id), None)
-                self._send_json(
-                    HTTPStatus.OK if updated else HTTPStatus.CREATED,
-                    {
-                        "tag": public_tag_view(saved_entry, users) if saved_entry else None,
-                        "tags": [public_tag_view(t, users) for t in saved_tokens],
-                        "updated": updated,
-                        "version": saved["version"],
-                    },
-                )
+                resp_payload: dict[str, Any] = {
+                    "ok": True,
+                    "tag": public_tag_view(saved_entry, users) if saved_entry else None,
+                    "tags": [public_tag_view(t, users) for t in saved_tokens],
+                    "updated": updated,
+                    "version": saved["version"],
+                }
+                if reader_used:
+                    resp_payload["reader"] = reader_used
+                self._send_json(HTTPStatus.OK if updated else HTTPStatus.CREATED, resp_payload)
                 return
 
             if path == "/api/v1/command/arm":
@@ -3987,8 +4018,13 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     users = _normalize_users_from_settings(raw_cfg)
                     detects = _normalize_detects_from_settings(raw_cfg)
                     cur_entry = next((d for d in detects if d["node_id"] == nid), {"node_id": nid})
+                    merged_detect = {**cur_entry, **body, "node_id": nid}
+                    if "where_label" in body and "where_id" not in body:
+                        merged_detect.pop("where_id", None)
+                    elif "where_id" in body and "where_label" not in body:
+                        merged_detect.pop("where_label", None)
                     try:
-                        updated_entry = normalize_detect_entry({**cur_entry, **body, "node_id": nid})
+                        updated_entry = normalize_detect_entry(merged_detect)
                     except ValueError as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                         return

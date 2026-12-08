@@ -262,7 +262,7 @@ No need to copy/paste a 64-character hex API key onto your phone:
 
 *(Manual fallback: run `sudo cat /var/lib/nest-guard-controller/owner-service-v2/accounts/api-token` and enter your Server URL + Access Key in **Settings → Home Hub connection**.)*
 
-4. Set your **Master Passcode**, add household **People & Schedules**, and optionally tap **Nest Tags** to the back of your Android phone (NFC) to enroll them!
+4. Set your **Master Passcode**, add household **People & Schedules**, and optionally enroll **Nest Tags** by tapping them to an Android phone — or on iOS-only setups using 1-click USB NFC enrollment in the Web Setup Portal or `tools/nest_tag_enroll.py` (see **[docs/IOS_AND_HOMEKIT.md](IOS_AND_HOMEKIT.md#enrolling-nest-tags-without-android-or-a-paid-apple-account)**)!
 
 ---
 

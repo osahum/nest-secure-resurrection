@@ -95,6 +95,47 @@ cd ios
 
 ---
 
+### Enrolling Nest Tags Without Android or a Paid Apple Account
+
+Apple restricts iPhone CoreNFC (`NFCISO7816Tag`) entitlements to paid Apple Developer accounts, so free SideStore / AltStore / Sideloadly installs cannot scan physical Nest Tags directly from the iPhone. Once a Nest Tag is registered on your server, it works permanently on your Nest Guard and appears in the iOS app.
+
+Pick whichever option is easiest for you *(huge thanks to `@davezforce` for pioneering and proving the USB PC/SC NFC reader method in #7!)*:
+
+#### Method A — 1-Click in the Web Setup Portal (USB NFC Reader on Your Server)
+Plug any inexpensive CCID-compatible USB contactless NFC reader (such as an **ACR122U** or **Alcor Link AK9567**) into your Raspberry Pi / Linux server:
+
+1. **Install PC/SC on the host:**
+   ```bash
+   sudo apt install -y pcscd libccid
+   sudo systemctl enable --now pcscd
+   ```
+   *(Classic host installs without Docker also need `sudo apt install -y python3-pyscard`.)*
+2. **If using Docker Compose**, pass the host `pcscd` socket into `app` using the included overlay (`pyscard` is already bundled inside the Docker image):
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.nfc.yml up -d
+   # Or combine with HomeKit:
+   docker compose -f docker-compose.yml -f docker-compose.homekit.yml -f docker-compose.nfc.yml up -d
+   ```
+3. Open your **Web Setup Portal** (`http://<server-ip>:8420`) → Dashboard → **Nest Tags (NFC)** → **+ Add Nest Tag**.
+4. Pick the person, type a Tag name, hold **one** Nest Tag flat on the contactless reader, and click **Scan & Enroll Nest Tag**.
+
+#### Method B — USB NFC Reader on Your Mac, Windows, or Linux Computer
+If your server is tucked away in a closet, plug the USB NFC reader into your laptop/desktop instead and run our guided helper:
+
+```bash
+# Install pyscard once (macOS / Windows: pip install pyscard; Debian/Ubuntu/Pi: sudo apt install pcscd libccid python3-pyscard)
+python3 tools/nest_tag_enroll.py --url http://<your-server-ip>:8420
+```
+
+It guides you interactively (picks the contactless slot automatically, lists household people as a numbered menu, and lets you enroll multiple Tags in a row). Power users can also pass `--list-users` and `--register --user-id <id> --label "<name>"`.
+
+#### Method C — Borrow Any Android Phone for 30 Seconds
+Install the free `NestSecureResurrection` Android APK on any Android phone with NFC → connect via QR → **Settings → Add a Nest Tag** → tap each Tag to the back of the phone. Once enrolled on your server, you can uninstall the Android app — the Tags stay enrolled permanently.
+
+> **Read-only & private:** All enrollment methods only read the Tag's ID, serial, and P-256 public key and verify a random 16-byte challenge signature — they never write to your Nest Tag.
+
+---
+
 ## Part 2: Apple HomeKit ("Apple Home") Integration
 
 Nest Secure Resurrection includes a **100% local Apple HomeKit (HAP) bridge** (`server/owner-service/wyse_homekit.py`) embedded directly in `wyse_guard_api.py`.

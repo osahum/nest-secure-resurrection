@@ -1,0 +1,24 @@
+# Nest Secure Resurrection — USB NFC Reader overlay (Docker Compose)
+#
+# Passes the host PC/SC daemon socket (`/run/pcscd`) into the `app` container so
+# you can enroll physical Nest Tags with 1 click right inside the Web Setup Portal
+# (Dashboard -> Nest Tags (NFC) -> + Add Nest Tag), without an Android phone or a
+# paid Apple Developer account.
+#
+# Host prerequisite (Linux / Raspberry Pi):
+#   sudo apt install -y pcscd libccid
+#   sudo systemctl enable --now pcscd
+#
+# Enable alongside docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.nfc.yml up -d
+#
+# Or combine with Apple HomeKit:
+#   docker compose -f docker-compose.yml -f docker-compose.homekit.yml -f docker-compose.nfc.yml up -d
+#
+# (If your USB NFC reader is plugged into your Mac/Windows/Linux laptop instead of
+#  the server, you don't need this file — just run `python3 tools/nest_tag_enroll.py`.)
+
+services:
+  app:
+    volumes:
+      - /run/pcscd:/run/pcscd

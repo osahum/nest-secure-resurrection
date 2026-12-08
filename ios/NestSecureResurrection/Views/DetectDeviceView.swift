@@ -72,8 +72,13 @@ struct DetectDeviceView: View {
                     }
 
                     Section("Location & Placement") {
+                        let trimmedRoom = det.whereLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let hasCustomRoom = !trimmedRoom.isEmpty && PredefinedRoom.id(forName: trimmedRoom) == nil
                         TextField("Sensor Name", text: $nameDraft)
                         Picker("Room", selection: $roomId) {
+                            if hasCustomRoom {
+                                Text(trimmedRoom).tag(PredefinedRoom.customRoomTag)
+                            }
                             ForEach(PredefinedRoom.all) { room in
                                 Text(room.name).tag(room.id)
                             }
@@ -84,14 +89,16 @@ struct DetectDeviceView: View {
                             }
                         }
                         Button("Save Name & Placement") {
-                            let roomName = PredefinedRoom.name(for: roomId) ?? det.whereLabel
+                            let isKeepingCustomRoom = roomId == PredefinedRoom.customRoomTag
+                            let targetWhereId = isKeepingCustomRoom ? det.whereId : roomId
+                            let roomName = isKeepingCustomRoom ? det.whereLabel : (PredefinedRoom.name(for: roomId) ?? det.whereLabel)
                             let clean = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                             Task {
                                 await store.updateDetect(det.nodeId, update: DetectSettingsUpdate(
                                     placement: placement.rawValue,
                                     majorFixtureType: placement.majorType,
                                     minorFixtureType: placement.defaultMinor,
-                                    whereId: roomId,
+                                    whereId: targetWhereId,
                                     whereLabel: roomName,
                                     fixtureLabel: clean.isEmpty ? det.fixtureLabel : clean,
                                     quietOpenEnabled: placement == .wall ? false : nil,
@@ -213,7 +220,7 @@ struct DetectDeviceView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .onAppear {
                     nameDraft = det.fixtureLabel
-                    roomId = det.whereId
+                    roomId = PredefinedRoom.resolvePickerSelection(whereId: det.whereId, whereLabel: det.whereLabel)
                     placement = det.placementEnum
                     pathlight = det.pathlightEnum
                     chime = det.chimeEnum

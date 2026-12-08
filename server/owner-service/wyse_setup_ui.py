@@ -478,6 +478,18 @@ SETUP_PORTAL_HTML = """<!doctype html>
         <div id="dashSensorGrid" class="sensor-grid"></div>
       </div>
 
+      <!-- Enrolled Nest Tags (NFC) Card -->
+      <div class="card">
+        <div class="row between">
+          <div>
+            <h2 style="margin:0">Nest Tags (NFC)</h2>
+            <p id="dashNfcSub" class="hint" style="margin-top:2px">Tap a Nest Tag on Nest Guard to arm or disarm without a passcode.</p>
+          </div>
+          <button id="dashAddNfcBtn" class="sec sm" type="button">+ Add Nest Tag</button>
+        </div>
+        <div id="dashNfcGrid" class="sensor-grid"></div>
+      </div>
+
       <!-- Dashboard Quick Connect Row -->
       <div class="grid2">
         <div class="card" style="margin-bottom:0">
@@ -1053,6 +1065,71 @@ SETUP_PORTAL_HTML = """<!doctype html>
   </div>
 </div>
 
+<!-- ==================== NEST TAG (NFC) ENROLLMENT MODAL ==================== -->
+<div id="nfcModalBackdrop" class="backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="nfcModalTitle">
+  <div class="modal">
+    <div class="row between" style="margin-bottom:8px">
+      <div class="row" style="gap:10px">
+        <span class="pill accent">NFC</span>
+        <h2 id="nfcModalTitle" style="margin:0">Enroll a Nest Tag</h2>
+      </div>
+      <button id="closeNfcModalBtn" class="close-x" type="button" aria-label="Close">×</button>
+    </div>
+    <p class="sub" style="margin-bottom:12px">Register a physical Nest Tag so tapping it on top of Nest Guard arms or disarms the alarm. Read-only — never writes to your Tag.</p>
+
+    <div class="card-soft" style="margin-bottom:12px">
+      <div class="row between">
+        <strong style="font-size:14px">Option 1: USB NFC Reader on This Server (1-Click)</strong>
+        <div class="row" style="gap:6px">
+          <span id="nfcReaderPill" class="pill">Checking…</span>
+          <button id="nfcRefreshReadersBtn" class="ghost sm" type="button">Refresh</button>
+        </div>
+      </div>
+      <p id="nfcReaderHint" class="hint" style="margin-top:4px">Checking for a plugged-in PC/SC USB NFC reader…</p>
+
+      <div id="nfcUsbForm" class="hidden mt12">
+        <div id="nfcReaderSelectWrap" class="hidden" style="margin-bottom:8px">
+          <label for="nfcReaderSelect">USB Reader Slot</label>
+          <select id="nfcReaderSelect"></select>
+        </div>
+        <div class="grid2">
+          <div>
+            <label for="nfcUserSelect">Assign to Person</label>
+            <select id="nfcUserSelect"><option value="">Loading people…</option></select>
+          </div>
+          <div>
+            <label for="nfcLabelInput">Tag Name</label>
+            <input id="nfcLabelInput" type="text" maxlength="40" placeholder="Front Keys">
+          </div>
+        </div>
+        <p class="hint" style="margin-top:8px">Place <strong>one</strong> Nest Tag flat on the contactless reader, hold it still, then click below.</p>
+        <div class="row mt12">
+          <button id="nfcScanEnrollBtn" type="button">Scan &amp; Enroll Nest Tag</button>
+        </div>
+        <p id="nfcEnrollMsg" class="msg"></p>
+      </div>
+
+      <div id="nfcUsbHelp" class="hidden mt8">
+        <p class="hint" style="margin:0">Plug any inexpensive PC/SC contactless USB reader (e.g. ACR122U or AK9567) into this server, make sure <code>pcscd</code> is running (or enable <code>docker-compose.nfc.yml</code> in Docker), and click <strong>Refresh</strong>.</p>
+      </div>
+    </div>
+
+    <div class="card-soft" style="margin-bottom:12px">
+      <strong style="font-size:13.5px">Option 2: USB NFC Reader on Your Mac, Windows, or Linux Computer</strong>
+      <p class="hint" style="margin:4px 0 8px">If your server is tucked away in a closet, plug the USB reader into your laptop and run our guided helper (interactive menu — no manual user IDs needed):</p>
+      <div class="cmd-box">
+        <span id="nfcLaptopCmd">python3 tools/nest_tag_enroll.py</span>
+        <button id="copyNfcCmdBtn" class="ghost sm" type="button">Copy</button>
+      </div>
+    </div>
+
+    <div class="card-soft">
+      <strong style="font-size:13.5px">Option 3: Tap on Any Android Phone</strong>
+      <p class="hint" style="margin:4px 0 0">Open the <strong>Nest Guard</strong> Android app → <strong>Settings</strong> → <strong>Add a Nest Tag</strong> and tap your Tag to the back of the phone. Even borrowing an Android phone for 30 seconds enrolls the Tag permanently on your server.</p>
+    </div>
+  </div>
+</div>
+
 <!-- ==================== TROUBLESHOOTING & DIAGNOSTICS DRAWER ==================== -->
 <div id="diagDrawerBackdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="diagDrawerTitle">
   <div class="drawer">
@@ -1405,6 +1482,7 @@ function renderDashboard() {
     chainPill.textContent = okCount + "/" + chain.length + " Checks OK";
   }
   renderChainInto($("dashMiniChain"), chain.slice(-2));
+  refreshNfcTags();
 }
 
 /* ───────── Step 1: Setup State & Pairing ───────── */
@@ -2966,7 +3044,6 @@ $("pairDetBtn").onclick = async () => {
     const res = await postJson("/api/v1/detects/pair", {
       setup_code: code,
       placement: $("detPlace").value,
-      where_id: 0,
       where_label: $("detRoom").value.trim() || "Entryway",
       fixture_label: $("detLabel").value.trim() || "Door Sensor"
     });
@@ -3368,9 +3445,221 @@ $("diagDrawerBackdrop").addEventListener("click", (ev) => { if (ev.target === $(
 $("refreshLogsBtn").onclick = loadDiagnostics;
 $("copyDiagBtn").onclick = copyDiagnostics;
 
+/* ───────── Nest Tags (NFC) Card & 1-Click USB Enrollment Modal ───────── */
+
+let cachedNfcTags = [];
+let cachedNfcUsers = [];
+
+function renderNfcTagTiles(tags) {
+  const grid = $("dashNfcGrid");
+  if (!grid) return;
+  grid.innerHTML = "";
+  const list = Array.isArray(tags) ? tags : [];
+  $("dashNfcSub").textContent = list.length
+    ? (list.length + " Nest Tag" + (list.length === 1 ? "" : "s") + " active for tap-to-arm/disarm on Nest Guard.")
+    : "No Nest Tags enrolled yet. Click + Add Nest Tag to enroll with a USB NFC reader or Android phone.";
+  if (!list.length) {
+    const empty = document.createElement("div");
+    empty.className = "hint";
+    empty.textContent = "No Nest Tags enrolled yet.";
+    grid.append(empty);
+    return;
+  }
+  for (const t of list) {
+    const tile = document.createElement("div");
+    tile.className = "sensor-tile";
+    const active = Boolean(t.active !== false && t.enabled !== false);
+    const ring = active ? "var(--ok)" : "var(--muted)";
+    const icon = document.createElement("div");
+    icon.innerHTML =
+      '<svg viewBox="0 0 36 36" fill="none" aria-hidden="true">' +
+      '<circle cx="18" cy="18" r="13" fill="var(--card)" stroke="' + ring + '" stroke-width="2"/>' +
+      '<circle cx="18" cy="18" r="4.5" stroke="' + ring + '" stroke-width="1.8"/>' +
+      "</svg>";
+    const info = document.createElement("div");
+    info.style.flex = "1";
+    info.style.minWidth = "0";
+    const nameEl = document.createElement("div");
+    nameEl.className = "s-name";
+    nameEl.textContent = t.label || "Nest Tag";
+    const subEl = document.createElement("div");
+    subEl.className = "s-sub";
+    const parts = [];
+    if (t.person_name) parts.push(t.person_name);
+    if (t.token_id) parts.push("ID …" + String(t.token_id).slice(-4).toUpperCase());
+    subEl.textContent = parts.join(" · ") || "Nest Tag";
+    const badge = document.createElement("span");
+    badge.className = active ? "pill ok" : "pill";
+    badge.textContent = active ? "Active" : "Paused";
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "ghost sm";
+    delBtn.textContent = "Remove";
+    delBtn.onclick = () => removeNfcTag(t);
+    info.append(nameEl, subEl);
+    tile.append(icon, info, badge, delBtn);
+    grid.append(tile);
+  }
+}
+
+async function refreshNfcTags() {
+  if (!apiToken) return;
+  try {
+    const res = await authed("/api/v1/nfc-tags");
+    cachedNfcTags = (res && res.tags) || [];
+    renderNfcTagTiles(cachedNfcTags);
+  } catch (_) {}
+}
+
+async function removeNfcTag(tag) {
+  if (!tag || !tag.token_id) return;
+  if (!confirm('Remove Nest Tag "' + (tag.label || tag.token_id) + '"?')) return;
+  try {
+    const res = await fetch("/api/v1/nfc-tags/" + encodeURIComponent(tag.token_id), {
+      method: "DELETE",
+      headers: { "Authorization": "Bearer " + apiToken }
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || ("HTTP " + res.status));
+    cachedNfcTags = body.tags || [];
+    renderNfcTagTiles(cachedNfcTags);
+  } catch (e) {
+    alert("Could not remove Nest Tag: " + e.message);
+  }
+}
+
+async function loadNfcModalUsers() {
+  const sel = $("nfcUserSelect");
+  try {
+    const res = await authed("/api/v1/users");
+    cachedNfcUsers = (res && res.users) || [];
+    sel.innerHTML = "";
+    if (!cachedNfcUsers.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Create a Master Passcode / Person first (Step 2)";
+      sel.append(opt);
+      return;
+    }
+    for (const u of cachedNfcUsers) {
+      const opt = document.createElement("option");
+      opt.value = u.user_id || u.id || "";
+      opt.textContent = (u.name || "Person") + (u.role ? " (" + u.role + ")" : "");
+      sel.append(opt);
+    }
+  } catch (e) {
+    sel.innerHTML = '<option value="">Could not load people</option>';
+  }
+}
+
+async function loadNfcUsbReaders() {
+  const pill = $("nfcReaderPill");
+  const hint = $("nfcReaderHint");
+  const form = $("nfcUsbForm");
+  const help = $("nfcUsbHelp");
+  const rWrap = $("nfcReaderSelectWrap");
+  const rSel = $("nfcReaderSelect");
+  pill.className = "pill";
+  pill.textContent = "Checking…";
+  try {
+    const res = await authed("/api/v1/nfc-tags/usb-readers");
+    const readers = (res && res.readers) || [];
+    if (res && res.available && readers.length) {
+      pill.className = "pill ok";
+      pill.textContent = "USB Reader Ready";
+      const pref = readers.find((r) => r.preferred) || readers[0];
+      hint.textContent = "Detected: " + pref.name;
+      rSel.innerHTML = "";
+      for (const r of readers) {
+        const opt = document.createElement("option");
+        opt.value = String(r.index);
+        opt.textContent = r.name + (r.preferred ? " (contactless)" : "");
+        if (r.preferred) opt.selected = true;
+        rSel.append(opt);
+      }
+      rWrap.classList.toggle("hidden", readers.length <= 1);
+      form.classList.remove("hidden");
+      help.classList.add("hidden");
+    } else {
+      pill.className = "pill warn";
+      pill.textContent = "No USB Reader";
+      hint.textContent = (res && res.error) || "No USB PC/SC NFC reader detected on this server.";
+      form.classList.add("hidden");
+      help.classList.remove("hidden");
+    }
+  } catch (e) {
+    pill.className = "pill err";
+    pill.textContent = "Unavailable";
+    hint.textContent = "Could not check USB readers: " + e.message;
+    form.classList.add("hidden");
+    help.classList.remove("hidden");
+  }
+}
+
+async function enrollNfcTagViaUsb() {
+  const btn = $("nfcScanEnrollBtn");
+  const msg = $("nfcEnrollMsg");
+  const userId = $("nfcUserSelect").value;
+  if (!userId) {
+    msg.className = "msg err";
+    msg.textContent = "Create a Master Passcode / person in Step 2 first.";
+    return;
+  }
+  const label = $("nfcLabelInput").value.trim() || "Nest Tag";
+  const rIdxRaw = $("nfcReaderSelect").value;
+  const payload = { user_id: userId, label };
+  if (rIdxRaw !== "") payload.reader_index = Number(rIdxRaw);
+  btn.disabled = true;
+  msg.className = "msg";
+  msg.textContent = "Reading Nest Tag from USB NFC reader…";
+  try {
+    const res = await postJson("/api/v1/nfc-tags/enroll-usb", payload);
+    const enrolled = res.tag || {};
+    msg.className = "msg ok";
+    msg.textContent = '✓ Enrolled "' + (enrolled.label || label) + '"! Tap it on Nest Guard to test.';
+    $("nfcLabelInput").value = "";
+    cachedNfcTags = res.tags || cachedNfcTags;
+    renderNfcTagTiles(cachedNfcTags);
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function openNfcModal() {
+  $("nfcEnrollMsg").textContent = "";
+  $("nfcEnrollMsg").className = "msg";
+  const hostUrl = window.location.origin;
+  $("nfcLaptopCmd").textContent = "python3 tools/nest_tag_enroll.py --url " + hostUrl;
+  $("nfcModalBackdrop").classList.remove("hidden");
+  loadNfcModalUsers();
+  loadNfcUsbReaders();
+}
+
+function closeNfcModal() {
+  $("nfcModalBackdrop").classList.add("hidden");
+}
+
+$("dashAddNfcBtn").onclick = openNfcModal;
+$("closeNfcModalBtn").onclick = closeNfcModal;
+$("nfcModalBackdrop").addEventListener("click", (ev) => { if (ev.target === $("nfcModalBackdrop")) closeNfcModal(); });
+$("nfcRefreshReadersBtn").onclick = loadNfcUsbReaders;
+$("nfcScanEnrollBtn").onclick = enrollNfcTagViaUsb;
+$("copyNfcCmdBtn").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($("nfcLaptopCmd").textContent);
+    $("copyNfcCmdBtn").textContent = "Copied!";
+    setTimeout(() => { $("copyNfcCmdBtn").textContent = "Copy"; }, 1800);
+  } catch (_) {}
+};
+
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape") {
     closeBleModal();
+    closeCalModal();
+    closeNfcModal();
     closeDiagnostics();
   }
 });

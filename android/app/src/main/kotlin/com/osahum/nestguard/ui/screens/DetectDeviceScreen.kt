@@ -498,6 +498,11 @@ fun DetectDeviceScreen(
                 title = "Room",
                 subtitle = "Where is this sensor?",
             ) {
+                val cleanedRoomLabel = detect.whereLabel.trim()
+                val matchedRoomId = PredefinedRooms.all
+                    .firstOrNull { it.name.equals(cleanedRoomLabel, ignoreCase = true) }
+                    ?.id
+                val selectedRoomId = matchedRoomId ?: if (cleanedRoomLabel.isEmpty()) detect.whereId else -1
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -505,7 +510,7 @@ fun DetectDeviceScreen(
                     PredefinedRooms.all.forEach { room ->
                         DetectChoiceChip(
                             text = room.name,
-                            selected = room.id == detect.whereId,
+                            selected = room.id == selectedRoomId,
                             onClick = {
                                 onUpdateSettings(DetectSettingsUpdate(whereId = room.id, whereLabel = room.name))
                                 sheet = null

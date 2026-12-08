@@ -458,4 +458,19 @@ final class NestGuardCoreTests: XCTestCase {
         XCTAssertEqual(DetectCalibrationHelper.stepNumber(for: .sendingIdle(attempt: 1, maxAttempts: 5)), 3)
         XCTAssertEqual(DetectCalibrationHelper.stepNumber(for: .finished(passed)), 3)
     }
+
+    func testPredefinedRoomPickerSelection() {
+        // Predefined room saved with mismatched where_id=0 (from older Web Portal) resolves by label
+        XCTAssertEqual(PredefinedRoom.resolvePickerSelection(whereId: 0, whereLabel: "Master Bedroom"), 5)
+        XCTAssertEqual(PredefinedRoom.resolvePickerSelection(whereId: 0, whereLabel: "office"), 14)
+        XCTAssertEqual(PredefinedRoom.resolvePickerSelection(whereId: 0, whereLabel: "Entryway"), 0)
+
+        // Custom room name not in preset list gets customRoomTag instead of falling back to Entryway
+        XCTAssertEqual(PredefinedRoom.resolvePickerSelection(whereId: 0, whereLabel: "Living Room Door"), PredefinedRoom.customRoomTag)
+        XCTAssertEqual(PredefinedRoom.resolvePickerSelection(whereId: 0, whereLabel: "Sunroom"), PredefinedRoom.customRoomTag)
+
+        // Blank label falls back to valid whereId, or 0 if unknown
+        XCTAssertEqual(PredefinedRoom.resolvePickerSelection(whereId: 12, whereLabel: ""), 12)
+        XCTAssertEqual(PredefinedRoom.resolvePickerSelection(whereId: 999, whereLabel: ""), 0)
+    }
 }

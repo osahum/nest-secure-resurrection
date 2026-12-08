@@ -453,6 +453,125 @@ class IssuesV112ServerFixesTests(unittest.TestCase):
         # Ensure closing modal while in test mode sends IDLE cleanup
         self.assertIn('calState.activeMode !== "IDLE"', html)
 
+    def test_issue8_detect_room_self_heal_and_portal_no_hardcoded_where_id(self) -> None:
+        import wyse_guard_api
+
+        html = (OWNER_DIR / "wyse_setup_ui.py").read_text(encoding="utf-8")
+        # Step 3 Detect pairing must not hardcode where_id: 0 (Entryway)
+        pair_start = html.index('postJson("/api/v1/detects/pair"')
+        pair_block = html[pair_start : pair_start + 300]
+        self.assertNotIn("where_id: 0", pair_block)
+
+        # Server normalize_detect_entry self-heals saved Detects with where_id=0 and a predefined room label
+        fixed_mb = wyse_guard_api.normalize_detect_entry(
+            {"node_id": "18b4300000001234", "where_id": 0, "where_label": "Master Bedroom"}
+        )
+        self.assertEqual(fixed_mb["where_id"], 5)
+        self.assertEqual(fixed_mb["where_label"], "Master Bedroom")
+
+        fixed_office = wyse_guard_api.normalize_detect_entry(
+            {"node_id": "18b4300000001234", "where_id": 0, "where_label": "office"}
+        )
+        self.assertEqual(fixed_office["where_id"], 14)
+        self.assertEqual(fixed_office["where_label"], "Office")
+
+        # Custom room names not in PREDEFINED_WHERES remain intact
+        custom = wyse_guard_api.normalize_detect_entry(
+            {"node_id": "18b4300000001234", "where_id": 0, "where_label": "Living Room Door"}
+        )
+        self.assertEqual(custom["where_id"], 0)
+        self.assertEqual(custom["where_label"], "Living Room Door")
+
+    def test_issue7_nest_tag_pcsc_and_portal_usb_enrollment(self) -> None:
+        import nest_tag_pcsc
+        import wyse_guard_api
+
+        # Combo readers prefer contactless / PICC slot over contact slot
+        idx = nest_tag_pcsc.choose_preferred_reader_index(
+            ["Alcor Link AK9567 Contact 00 00", "Alcor Link AK9567 Contactless 00 01"]
+        )
+        self.assertEqual(idx, 1)
+
+        # Generate a real P-256 keypair & DER signature via openssl to exercise the full APDU + API verification path
+        with tempfile.TemporaryDirectory() as tmp:
+            priv_pem = Path(tmp) / "priv.pem"
+            subprocess.run(
+                ["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(priv_pem)],
+                check=True,
+                capture_output=True,
+            )
+            pub_text = subprocess.check_output(
+                ["openssl", "ec", "-in", str(priv_pem), "-pubout", "-text", "-noout"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            # Extract uncompressed 65-byte pub key hex from `pub:` block
+            pub_lines = []
+            in_pub = False
+            for ln in pub_text.splitlines():
+                if ln.strip().startswith("pub:"):
+                    in_pub = True
+                    continue
+                if in_pub:
+                    if ln.startswith(" ") and ":" in ln:
+                        pub_lines.append(ln.strip())
+                    else:
+                        break
+            pub_bytes = bytes.fromhex("".join(pub_lines).replace(":", ""))
+            self.assertEqual(len(pub_bytes), 65)
+            self.assertEqual(pub_bytes[0], 0x04)
+
+            token_id = "18b4300000cafe01"
+            challenge = bytes.fromhex("00112233445566778899aabbccddeeff")
+            msg_path = Path(tmp) / "msg.bin"
+            sig_path = Path(tmp) / "sig.der"
+            # Nest Tag signs SHA-256(challenge || token_id_be_8B) or SHA-256(challenge)
+            msg_path.write_bytes(challenge + bytes.fromhex(token_id))
+            subprocess.run(
+                ["openssl", "dgst", "-sha256", "-sign", str(priv_pem), "-out", str(sig_path), str(msg_path)],
+                check=True,
+            )
+            sig_der = sig_path.read_bytes()
+
+            class FakeConn:
+                def transmit(self, apdu):
+                    raw = bytes(apdu)
+                    if raw == nest_tag_pcsc.APDU_SELECT:
+                        # Force Le=00 fallback test
+                        return [], 0x67, 0x00
+                    if raw == nest_tag_pcsc.APDU_SELECT_LE:
+                        serial = b"TAG12345"
+                        desc = bytes(10) + bytes.fromhex(token_id) + bytes([len(serial)]) + serial
+                        return list(desc), 0x90, 0x00
+                    if raw == nest_tag_pcsc.APDU_GET_PUBKEY:
+                        return list(pub_bytes), 0x90, 0x00
+                    if raw.startswith(nest_tag_pcsc.APDU_SIGN_PREFIX):
+                        return list(sig_der), 0x90, 0x00
+                    return [], 0x6D, 0x00
+
+            scanned = nest_tag_pcsc.read_nest_tag_from_connection(FakeConn(), challenge=challenge)
+            self.assertEqual(scanned["token_id"], token_id)
+            self.assertEqual(scanned["serial"], "TAG12345")
+            self.assertEqual(scanned["public_key_hex"], pub_bytes.hex())
+            self.assertTrue(
+                wyse_guard_api.nfc_verify_tag_proof(
+                    bytes.fromhex(scanned["public_key_hex"]),
+                    scanned["token_id"],
+                    bytes.fromhex(scanned["challenge_hex"]),
+                    bytes.fromhex(scanned["signature_hex"]),
+                )
+            )
+
+        # Portal UI exposes 1-click USB NFC Nest Tag card & modal
+        html = (OWNER_DIR / "wyse_setup_ui.py").read_text(encoding="utf-8")
+        self.assertIn('id="dashNfcGrid"', html)
+        self.assertIn('id="nfcModalBackdrop"', html)
+        self.assertIn("/api/v1/nfc-tags/usb-readers", html)
+        self.assertIn("/api/v1/nfc-tags/enroll-usb", html)
+        repo_root = OWNER_DIR.parent.parent
+        self.assertTrue((repo_root / "tools" / "nest_tag_enroll.py").is_file())
+        self.assertTrue((repo_root / "docker-compose.nfc.yml").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

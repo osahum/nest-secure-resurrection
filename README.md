@@ -126,7 +126,7 @@ Here is why that is possible:
 - **Nest Detect Support** — Door, Window, and Wall placement, live open/close & motion status, Pathlight brightness, Open Chime, Quiet Open, sensor test mode, and per-mode arming rules.
 - **CR123A Battery Degradation Detection** — decodes Nest Detect's internal `BatteryAlgoLogTrait` (`0x235a0240`) voltage and internal resistance (ESR) telemetry to catch aging high-resistance cells (which can cause phantom motion triggers) *before* Nest's own low-battery threshold fires, and clears stale readings automatically upon battery swap.
 - **Multi-User Passcodes & Schedules** — create/edit keypad PINs and active time schedules synced directly to Nest Guard.
-- **Nest Tag (NFC) Enrollment** — tap physical Nest Tags directly to your Android phone's NFC reader to enroll and assign them to users.
+- **Nest Tag (NFC) Enrollment** — tap physical Nest Tags directly to an Android phone, or enroll with 1 click in the **Web Setup Portal** (or `tools/nest_tag_enroll.py` on Mac/Windows/Linux) using any inexpensive USB PC/SC NFC reader — no paid Apple Developer account required (see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md#enrolling-nest-tags-without-android-or-a-paid-apple-account)**).
 - **Live Activity Timeline** — SQLite-backed event history with category & device filters.
 
 ---

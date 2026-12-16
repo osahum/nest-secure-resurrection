@@ -137,6 +137,16 @@ A freshly factory-reset Nest Guard pulses blue and is not connected to Wi-Fi yet
 
 When Guard joins Wi-Fi, go back to Step 1 in the browser and click **Search again**!
 
+> **Wi-Fi Tip (Hidden SSIDs):** Use a **visible (broadcasting) 2.4 GHz network name** (and ideally a fixed channel like 1, 6, or 11). OpenWeave's `AddNetwork` TLV has no hidden-SSID flag, so if your router hides the SSID and later changes channels or reboots, Nest Guard can drop off Wi-Fi and fail to rejoin until the SSID is unhidden.
+
+---
+
+## Community Companion Tools (Push Alerts & Nest × Yale Keypad Disarm)
+
+See **[docs/COMMUNITY_TOOLS.md](COMMUNITY_TOOLS.md)** for ready-to-run `systemd` scripts using the local REST API:
+- **`tools/guard_watchdog.py`** — instant push alerts via **[ntfy](https://ntfy.sh/)** when Nest Guard goes offline, loses AC power, triggers an alarm/tamper, or a Detect stops reporting.
+- **`tools/starling_keypad_disarm.py`** — restores Nest × Yale Lock keypad-only auto-disarm via a local Starling Home Hub.
+
 ---
 
 ## Enabling Apple HomeKit Later (Docker Compose)

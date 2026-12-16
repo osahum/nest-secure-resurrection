@@ -63,6 +63,8 @@ Check your router's DHCP table to note the LAN IPv4 address assigned to Nest Gua
 
 *(Tip: you can also run `python3 server/enrollment/guard_ble_provision.py --scan` to just discover Guard's Node ID, or `--status` for a read-only BLE check.)*
 
+> **Wi-Fi Tip (Hidden SSIDs):** Use a **visible (non-hidden) 2.4 GHz SSID** (and optionally a fixed channel 1, 6, or 11). OpenWeave's `AddNetwork` TLV does not include a hidden-SSID flag, so Nest Guard can fail to rejoin a hidden network after a router reboot or automatic channel change.
+
 ---
 
 ## Step 1 — Assign 3 Static LAN IPs *(Classic Mode A: Home Server Only)*

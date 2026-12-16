@@ -128,6 +128,7 @@ Here is why that is possible:
 - **Multi-User Passcodes & Schedules** — create/edit keypad PINs and active time schedules synced directly to Nest Guard.
 - **Nest Tag (NFC) Enrollment** — tap physical Nest Tags directly to an Android phone, or enroll with 1 click in the **Web Setup Portal** (or `tools/nest_tag_enroll.py` on Mac/Windows/Linux) using any inexpensive USB PC/SC NFC reader — no paid Apple Developer account required (see **[docs/IOS_AND_HOMEKIT.md](docs/IOS_AND_HOMEKIT.md#enrolling-nest-tags-without-android-or-a-paid-apple-account)**).
 - **Live Activity Timeline** — SQLite-backed event history with category & device filters.
+- **Community Companion Tools** — optional zero-dependency scripts in [`tools/`](tools/) for **push alerts via `ntfy`** (Guard/Detect offline, AC power loss, alarm, tamper) and **Nest × Yale Lock keypad disarm** via Starling Home Hub — see **[docs/COMMUNITY_TOOLS.md](docs/COMMUNITY_TOOLS.md)**.
 
 ---
 

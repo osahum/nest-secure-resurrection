@@ -572,6 +572,76 @@ class IssuesV112ServerFixesTests(unittest.TestCase):
         self.assertTrue((repo_root / "tools" / "nest_tag_enroll.py").is_file())
         self.assertTrue((repo_root / "docker-compose.nfc.yml").is_file())
 
+    def test_issue9_and_10_community_tools(self) -> None:
+        import importlib.util
+
+        repo_root = OWNER_DIR.parent.parent
+        wd_path = repo_root / "tools" / "guard_watchdog.py"
+        sk_path = repo_root / "tools" / "starling_keypad_disarm.py"
+        self.assertTrue(wd_path.is_file())
+        self.assertTrue(sk_path.is_file())
+        self.assertTrue((repo_root / "docs" / "COMMUNITY_TOOLS.md").is_file())
+
+        # Load guard_watchdog.py
+        spec = importlib.util.spec_from_file_location("guard_watchdog", wd_path)
+        wd = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(wd)
+
+        # Debounce requires `need` consecutive checks
+        db = wd.Debounce(3, True)
+        self.assertIsNone(db.update(False))
+        self.assertIsNone(db.update(False))
+        self.assertIs(db.update(False), False)
+        self.assertIsNone(db.update(False))  # already reported
+        self.assertIsNone(db.update(True))
+        self.assertIsNone(db.update(True))
+        self.assertIs(db.update(True), True)
+
+        # detect_states skips offline+last_seen_utc=None right after restart and prefers fixture_label
+        states = wd.detect_states(
+            {
+                "detects": [
+                    {"fixture_label": "Front Door", "online": False, "last_seen_utc": None},
+                    {"fixture_label": "Back Door", "online": False, "last_seen_utc": "2026-12-10T01:00:00Z"},
+                    {"where_label": "Office", "online": True, "last_seen_utc": "2026-12-10T01:05:00Z"},
+                ]
+            }
+        )
+        self.assertEqual(states, {"Back Door": False, "Office": True})
+
+        # build_ntfy_request adds optional Bearer token and rejects full URLs in NTFY_TOPIC
+        old_env = {k: os.environ.get(k) for k in ("NTFY_TOPIC", "NTFY_SERVER", "NTFY_TOKEN")}
+        try:
+            os.environ["NTFY_TOPIC"] = "my-secret-topic"
+            os.environ["NTFY_SERVER"] = "https://ntfy.example.com"
+            os.environ["NTFY_TOKEN"] = "tk_test123"
+            req = wd.build_ntfy_request("Test", "Hello", priority="high", tags="warning")
+            self.assertEqual(req.full_url, "https://ntfy.example.com/my-secret-topic")
+            self.assertEqual(req.get_header("Authorization"), "Bearer tk_test123")
+            self.assertEqual(req.get_header("Priority"), "high")
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+        # Load starling_keypad_disarm.py
+        spec2 = importlib.util.spec_from_file_location("starling_keypad_disarm", sk_path)
+        sk = importlib.util.module_from_spec(spec2)
+        assert spec2 and spec2.loader
+        spec2.loader.exec_module(sk)
+
+        # Only transitions into unlocked + keypad should trigger disarm
+        self.assertTrue(sk.should_disarm_on_transition(("locked", "app"), ("unlocked", "keypad")))
+        self.assertFalse(sk.should_disarm_on_transition(None, ("unlocked", "keypad")))  # initial state
+        self.assertFalse(sk.should_disarm_on_transition(("unlocked", "keypad"), ("unlocked", "keypad")))  # no change
+        self.assertFalse(sk.should_disarm_on_transition(("locked", "keypad"), ("unlocked", "app")))
+        self.assertFalse(sk.should_disarm_on_transition(("locked", "keypad"), ("unlocked", "thumbturn")))
+        self.assertFalse(sk.should_disarm_on_transition(("locked", "keypad"), ("unlocked", "homekit")))
+        self.assertFalse(sk.should_disarm_on_transition(("unlocked", "keypad"), ("locked", "keypad")))
+
 
 if __name__ == "__main__":
     unittest.main()

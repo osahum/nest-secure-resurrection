@@ -264,7 +264,6 @@ fun AddDetectScreen(
                     enabled = setupCode.length == 6 && !pairing,
                     onClick = {
                         val codeCopy = setupCode
-                        setupCode = ""
                         onPair(codeCopy, placement.wireName, whereId, whereLabel, fixtureLabel)
                     },
                 )

@@ -1150,12 +1150,28 @@ static void ParseGuardUsersArray(const std::string &json, std::vector<GuardUserE
         size_t objStart = json.find('{', pos);
         if (objStart == std::string::npos || objStart >= arrEnd)
             break;
-        size_t objEnd = json.find('}', objStart);
+        int objDepth = 0;
+        size_t objEnd = std::string::npos;
+        for (size_t i = objStart; i < arrEnd; ++i)
+        {
+            if (json[i] == '{')
+                objDepth++;
+            else if (json[i] == '}')
+            {
+                objDepth--;
+                if (objDepth == 0)
+                {
+                    objEnd = i;
+                    break;
+                }
+            }
+        }
         if (objEnd == std::string::npos || objEnd > arrEnd)
             break;
         std::string obj = json.substr(objStart, objEnd - objStart + 1U);
         GuardUserEntry entry;
-        int64_t dk = static_cast<int64_t>(usersOut.size() + 1U);
+        entry.dictKey = static_cast<uint16_t>(usersOut.size() + 1U);
+        int64_t dk = entry.dictKey;
         if (ExtractJsonInt64(obj, "dict_key", dk) && dk > 0 && dk <= 65535)
             entry.dictKey = static_cast<uint16_t>(dk);
         std::string uidHex;
@@ -1193,7 +1209,8 @@ static void ParseNfcTokensArray(const std::string &json, std::vector<NfcTokenEnt
             break;
         std::string obj = json.substr(objStart, objEnd - objStart + 1U);
         NfcTokenEntry entry;
-        int64_t dk = static_cast<int64_t>(tokensOut.size() + 1U);
+        entry.dictKey = static_cast<uint16_t>(tokensOut.size() + 1U);
+        int64_t dk = entry.dictKey;
         if (ExtractJsonInt64(obj, "dict_key", dk) && dk > 0 && dk <= 65535)
             entry.dictKey = static_cast<uint16_t>(dk);
         std::string hex;
@@ -1966,9 +1983,9 @@ static int GetServiceSettingsPartCount(const GuardSettingsConfig &cfg)
             activePeerIds.insert(cfg.detects[di].nodeId);
     }
     if (activePeerIds.size() <= kDetectsPerSettingsPart)
-        return 3;
+        return 4;
     const size_t extra = activePeerIds.size() - kDetectsPerSettingsPart;
-    return 3 + static_cast<int>((extra + kDetectsPerSettingsPart - 1U) / kDetectsPerSettingsPart);
+    return 4 + static_cast<int>((extra + kDetectsPerSettingsPart - 1U) / kDetectsPerSettingsPart);
 }
 
 static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t subId, uint64_t guardNodeId,
@@ -2204,59 +2221,6 @@ static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t 
         SuccessOrExit(err);
         traitCountOut++;
     }
-    {
-        // 0x00000e0f UserNFCTokenSettingsTrait: map<key, UserNFCToken{user_id, token_device_id, public_key}>
-        std::vector<NfcTokenEntry> activeTokens;
-        for (size_t ti = 0; ti < cfg.nfcTokens.size(); ++ti)
-        {
-            const NfcTokenEntry &t = cfg.nfcTokens[ti];
-            if (t.enabled && t.tokenId != 0ULL && !t.publicKey.empty())
-                activeTokens.push_back(t);
-        }
-        if (activeTokens.empty())
-        {
-            err = WriteEmptyDictServiceTrait(writer, 0x00000e0fU, guardNodeId, dataVer, traitCountOut);
-            SuccessOrExit(err);
-        }
-        else
-        {
-            TLVType elContainer = kTLVType_NotSpecified;
-            TLVType dataContainer = kTLVType_NotSpecified;
-            TLVType dictContainer = kTLVType_NotSpecified;
-            err = BeginServiceDataElement(writer, 0x00000e0fU, guardNodeId, dataVer, elContainer, dataContainer);
-            SuccessOrExit(err);
-            err = writer.StartContainer(ContextTag(1), kTLVType_Structure, dictContainer);
-            SuccessOrExit(err);
-            for (size_t ti = 0; ti < activeTokens.size(); ++ti)
-            {
-                const NfcTokenEntry &tok = activeTokens[ti];
-                TLVType entryContainer = kTLVType_NotSpecified;
-                uint8_t userResBuf[10];
-                LittleEndian::Put16(userResBuf, 2U); // RESOURCE_TYPE_USER = 2
-                LittleEndian::Put64(userResBuf + 2, tok.userId);
-                err = writer.StartContainer(ProfileTag(kWeaveProfile_DictionaryKey, static_cast<uint32_t>(tok.dictKey)),
-                                            kTLVType_Structure, entryContainer);
-                SuccessOrExit(err);
-                err = writer.PutBytes(ContextTag(1), userResBuf, sizeof(userResBuf));
-                SuccessOrExit(err);
-                err = writer.Put(ContextTag(2), tok.tokenId);
-                SuccessOrExit(err);
-                err = writer.PutBytes(ContextTag(3), tok.publicKey.data(), static_cast<uint32_t>(tok.publicKey.size()));
-                SuccessOrExit(err);
-                err = writer.EndContainer(entryContainer);
-                SuccessOrExit(err);
-            }
-            err = writer.EndContainer(dictContainer);
-            SuccessOrExit(err);
-            err = writer.EndContainer(dataContainer);
-            SuccessOrExit(err);
-            err = writer.EndContainer(elContainer);
-            SuccessOrExit(err);
-            traitCountOut++;
-            printf("WDM nfc tokens count=%zu (0x00000e0f)\n", activeTokens.size());
-            fflush(stdout);
-        }
-    }
 
     {
         TLVType elContainer = kTLVType_NotSpecified;
@@ -2354,6 +2318,61 @@ static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t 
     }
 
     if (part == 0 || part == 2)
+    {
+        // 0x00000e0f UserNFCTokenSettingsTrait: map<key, UserNFCToken{user_id, token_device_id, public_key}>
+        std::vector<NfcTokenEntry> activeTokens;
+        for (size_t ti = 0; ti < cfg.nfcTokens.size(); ++ti)
+        {
+            const NfcTokenEntry &t = cfg.nfcTokens[ti];
+            if (t.enabled && t.tokenId != 0ULL && !t.publicKey.empty())
+                activeTokens.push_back(t);
+        }
+        if (activeTokens.empty())
+        {
+            err = WriteEmptyDictServiceTrait(writer, 0x00000e0fU, guardNodeId, dataVer, traitCountOut);
+            SuccessOrExit(err);
+        }
+        else
+        {
+            TLVType elContainer = kTLVType_NotSpecified;
+            TLVType dataContainer = kTLVType_NotSpecified;
+            TLVType dictContainer = kTLVType_NotSpecified;
+            err = BeginServiceDataElement(writer, 0x00000e0fU, guardNodeId, dataVer, elContainer, dataContainer);
+            SuccessOrExit(err);
+            err = writer.StartContainer(ContextTag(1), kTLVType_Structure, dictContainer);
+            SuccessOrExit(err);
+            for (size_t ti = 0; ti < activeTokens.size(); ++ti)
+            {
+                const NfcTokenEntry &tok = activeTokens[ti];
+                TLVType entryContainer = kTLVType_NotSpecified;
+                uint8_t userResBuf[10];
+                LittleEndian::Put16(userResBuf, 2U); // RESOURCE_TYPE_USER = 2
+                LittleEndian::Put64(userResBuf + 2, tok.userId);
+                err = writer.StartContainer(ProfileTag(kWeaveProfile_DictionaryKey, static_cast<uint32_t>(tok.dictKey)),
+                                            kTLVType_Structure, entryContainer);
+                SuccessOrExit(err);
+                err = writer.PutBytes(ContextTag(1), userResBuf, sizeof(userResBuf));
+                SuccessOrExit(err);
+                err = writer.Put(ContextTag(2), tok.tokenId);
+                SuccessOrExit(err);
+                err = writer.PutBytes(ContextTag(3), tok.publicKey.data(), static_cast<uint32_t>(tok.publicKey.size()));
+                SuccessOrExit(err);
+                err = writer.EndContainer(entryContainer);
+                SuccessOrExit(err);
+            }
+            err = writer.EndContainer(dictContainer);
+            SuccessOrExit(err);
+            err = writer.EndContainer(dataContainer);
+            SuccessOrExit(err);
+            err = writer.EndContainer(elContainer);
+            SuccessOrExit(err);
+            traitCountOut++;
+            printf("WDM nfc tokens count=%zu (0x00000e0f)\n", activeTokens.size());
+            fflush(stdout);
+        }
+    }
+
+    if (part == 0 || part == 3)
     {
     {
         // 0x235a0212 SecurityIntrusionSettingsTrait
@@ -2453,7 +2472,7 @@ static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t 
 
     }
 
-    if (part == 0 || part == 3)
+    if (part == 0 || part == 4)
     {
 
     {
@@ -2522,10 +2541,10 @@ static WEAVE_ERROR BuildServiceSettingsNotification(PacketBuffer *buf, uint64_t 
 
     }
 
-    if (part == 0 || part >= 3)
+    if (part == 0 || part >= 4)
     {
-    const size_t peerStart = (part >= 3) ? static_cast<size_t>(part - 3) * kDetectsPerSettingsPart : 0U;
-    const size_t peerEnd = (part >= 3) ? (peerStart + kDetectsPerSettingsPart) : activePeerIds.size();
+    const size_t peerStart = (part >= 4) ? static_cast<size_t>(part - 4) * kDetectsPerSettingsPart : 0U;
+    const size_t peerEnd = (part >= 4) ? (peerStart + kDetectsPerSettingsPart) : activePeerIds.size();
     size_t peerIdx = 0U;
     for (std::set<uint64_t>::const_iterator peerIt = activePeerIds.begin();
          peerIt != activePeerIds.end(); ++peerIt, ++peerIdx)

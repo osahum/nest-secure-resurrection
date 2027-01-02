@@ -3403,6 +3403,9 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                     if not ok_pin:
                         self._send_json(pin_code, pin_err)
                         return
+                    if any(hmac.compare_digest(pin, str(u.get("pin") or "")) for u in users):
+                        self._send_json(HTTPStatus.CONFLICT, {"error": "Passcode is already in use by another user"})
+                        return
                     used_keys = {u["dict_key"] for u in users}
                     next_key = 1
                     while next_key in used_keys:
@@ -4002,10 +4005,17 @@ def make_handler(ctx: GuardApiContext) -> type[BaseHTTPRequestHandler]:
                         target["schedule"] = normalize_schedule(body.get("schedule"), allow_scheduled=allow_sched)
                     if "pin" in body and body["pin"] is not None:
                         try:
-                            target["pin"] = guard_alarm.validate_pin(str(body["pin"]))
+                            new_pin = guard_alarm.validate_pin(str(body["pin"]))
                         except ValueError as exc:
                             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                             return
+                        if any(
+                            u["id"] != target["id"] and hmac.compare_digest(new_pin, str(u.get("pin") or ""))
+                            for u in users
+                        ):
+                            self._send_json(HTTPStatus.CONFLICT, {"error": "Passcode is already in use by another user"})
+                            return
+                        target["pin"] = new_pin
                     save_settings_with_users(ctx.settings_file, users)
                 self._send_json(HTTPStatus.OK, {"user": public_user_view(target, tz_off)})
                 return
